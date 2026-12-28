@@ -123,3 +123,25 @@ priv fn find_blank(line: [u8], from: u64, end: u64) -> u64 {
     while i < end && !is_blank(line[i]) { i += 1 }
     i
 }
+
+/// Reads the binary file of zoxide before 0.11: a version, a count, and the directories.
+pub fn read_old_dirs(bytes: [u8]) -> Vec<Dir> fails { Fault } {
+    if bytes.len() < 12 || std.bytes.load_u32_le(bytes, 0) != 3 { fail Fault { message: "corrupted data" } }
+    let count = std.bytes.load_u64_le(bytes, 4)
+    let dirs: Vec<Dir> = []
+    let at: u64 = 12
+    for _ in 0..count {
+        if bytes.len() - at < 8 { fail Fault { message: "corrupted data" } }
+        let len = std.bytes.load_u64_le(bytes, at)
+        at += 8
+        if len > bytes.len() - at || bytes.len() - at - len < 16 { fail Fault { message: "corrupted data" } }
+        let path = try { std.text.from_utf8_slice(bytes[at..at + len])? } catch {
+            std.Malformed { .. } => fail Fault { message: "corrupted data" },
+        }
+        at += len
+        dirs.push(Dir { path, rank: std.f64.from_bits(std.bytes.load_u64_le(bytes, at)), last_accessed: std.bytes.load_u64_le(bytes, at + 8) })
+        at += 16
+    }
+    if at != bytes.len() { fail Fault { message: "corrupted data" } }
+    dirs
+}

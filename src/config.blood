@@ -23,6 +23,14 @@ pub fn data_dir() -> str needs { std.sys.Env } fails { Fault } {
     std.path.join(home, ".local/share/zoxide")
 }
 
+/// Where zoxide kept its binary database before 0.11.
+pub fn old_data_dir() -> str needs { std.sys.Env } fails { Fault } {
+    if std.os.target() is .MacOs && setting("_ZO_DATA_DIR")? is .None && std.sys.home_dir() is .Some(home) {
+        return std.path.join(home, "Library/Application Support/zoxide")
+    }
+    data_dir()?
+}
+
 /// The directories to leave out: the home directory, unless the user says otherwise.
 pub fn excluded_dirs() -> Vec<Glob> needs { std.sys.Env } fails { Fault } {
     if setting("_ZO_EXCLUDE_DIRS")? is .Some(list) { return [Glob.parse(text)? for text in std.path.split_paths(list)] }

@@ -57,6 +57,7 @@ priv fn show(d: Dir, scored: bool, now: u64) -> str {
     if scored { "${show_score(d.score(now))} ${d.path}\n" } else { "${d.path}\n" }
 }
 
+@derive(Copy)
 priv enum Answer { First, List, Choice }
 
 priv fn run_query(s: Search, answer: Answer, scored: bool) needs { Machine, std.sys.Process } fails { Fault, Cancelled } {

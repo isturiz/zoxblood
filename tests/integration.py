@@ -5,7 +5,7 @@
 
 Everything happens in a temporary directory, with a database of its own.
 """
-import argparse, concurrent.futures, os, random, shutil, subprocess, sys, tempfile, time
+import argparse, concurrent.futures, os, random, shutil, struct, subprocess, sys, tempfile, time
 
 NAMES = ["foo", "bar", "baz", "Foo Bar", "foobar", "src", "lib", "żółw", "ŻÓŁW2", "a", "ab", "x-y", "node_modules"]
 WORDS = ["foo", "FO", "bar", "ba", "src", "/", "a", "foo/b", "żół", "o b", "zzz", "", "x-y", "/src"]
@@ -98,6 +98,24 @@ def file_details(box, ours):
     check("a damaged file is left alone", code == 1 and "line 2" in err and open(real).read() == before, err)
 
 
+def an_older_zoxide(box, ours, theirs):
+    now, dirs = int(time.time()), [(box.dirs[0], 12.5), (box.dirs[1], 3.0)]
+    old = struct.pack("<IQ", 3, len(dirs))
+    for path, rank in dirs: old += struct.pack("<Q", len(path.encode())) + path.encode() + struct.pack("<dQ", rank, now)
+    for data in ("old-ours", "old-theirs"):
+        os.makedirs(f"{box.root}/{data}")
+        with open(f"{box.root}/{data}/db.zo", "wb") as f: f.write(old)
+    a = box.run(ours, "query", "-ls", data="old-ours")
+    check("the old format is read", a == (0, f"  50.0 {dirs[0][0]}\n  12.0 {dirs[1][0]}\n", ""), a)
+    if theirs: check("as zoxide does", a[:2] == box.run(theirs, "query", "-ls", data="old-theirs")[:2])
+    box.run(ours, "add", box.dirs[0], data="old-ours")
+    check("a visit converts it", lines(box.database("old-ours")) == lines(f"0\t0000013.50\t{dirs[0][0]}\n0\t0000003.00\t{dirs[1][0]}\n"))
+    with open(f"{box.root}/old-ours/db.zo", "wb") as f: f.write(old[:-3])
+    os.remove(f"{box.root}/old-ours/db.txt")
+    code, _, err = box.run(ours, "add", box.dirs[0], data="old-ours")
+    check("a damaged one isn't replaced", code == 1 and "corrupted data" in err and not os.path.exists(f"{box.root}/old-ours/db.txt"), err)
+
+
 def choosing(box, ours):
     def fake(script):
         with open(box.root + "/bin/fzf", "w") as f: f.write("#!/bin/sh\n" + script)
@@ -161,6 +179,7 @@ def main():
         else: print("skipped: no zoxide to compare with")
         at_once(box, ours)
         file_details(box, ours)
+        an_older_zoxide(box, ours, o.zoxide)
         choosing(box, ours)
         if fish: in_fish(box, ours, fish)
         else: print("skipped: no fish")

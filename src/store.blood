@@ -5,13 +5,15 @@ namespace zoxblood
 priv const PATIENCE: std.time.Duration = std.time.Duration { ns: 5_000_000_000 }
 
 pub struct Store {
-    priv path: str
+    priv path: str,
+    /// The database of an older zoxide, for when there's no other. It's only read.
+    priv old: str,
 }
 
 pub fn Store.open() -> Store needs { std.sys.Env, std.sys.Fs } fails { Fault } {
     let path = std.path.join(data_dir()?, "db.txt")
     // A symlink stays; what it leads to is replaced.
-    Store { path: std.sys.Fs.resolve(path) ?? path }
+    Store { path: std.sys.Fs.resolve(path) ?? path, old: std.path.join(old_data_dir()?, "db.zo") }
 }
 
 /// Keeps other zoxbloods from saving until it's released, so that no visit is lost between
@@ -25,16 +27,21 @@ pub fn Store.lock(s: Store) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock
     }
 }
 
-/// Every directory in the file. No file is no directories.
+/// Every directory in the database. No file is no directories.
 pub fn Store.read(s: Store) -> Vec<Dir> needs { std.sys.Fs } fails { Fault } {
-    let bytes = try { std.sys.Fs.read(s.path)? } catch {
-        std.sys.IoError { kind: .NotFound, .. } => return [],
-        e => fail io_fault("could not read the database: ${s.path}", e),
-    }
-    try { read_dirs(bytes)? } catch {
-        Fault { message } => fail Fault { message: "could not parse the database: ${s.path}\n$message" },
+    if contents(s.path)? is .Some(bytes) { return try { read_dirs(bytes)? } catch { e => fail unparsable(s.path, e) } }
+    if contents(s.old)? is .Some(bytes) { return try { read_old_dirs(bytes)? } catch { e => fail unparsable(s.old, e) } }
+    []
+}
+
+priv fn contents(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Fault } {
+    try { .Some(std.sys.Fs.read(path)?) } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .None,
+        e => fail io_fault("could not read the database: $path", e),
     }
 }
+
+priv fn unparsable(path: str, e: Fault) -> Fault { Fault { message: "could not parse the database: $path\n${e.message}" } }
 
 /// Replaces the file in one step, with the permissions it had.
 pub fn Store.write(s: Store, dirs: [Dir]) needs { std.sys.Fs } fails { Fault } {
