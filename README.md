@@ -22,7 +22,13 @@ moment and both can be used side by side.
 
 ## Set up
 
-Download it from the [latest release](https://github.com/isturiz/zoxblood/releases/latest)
+With [Homebrew](https://brew.sh), on macOS and Linux:
+
+```sh
+brew install isturiz/tap/zoxblood
+```
+
+Or download it from the [latest release](https://github.com/isturiz/zoxblood/releases/latest)
 and put it in a directory of your `PATH`, such as `~/.local/bin`:
 
 ```sh
