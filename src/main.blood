@@ -169,8 +169,8 @@ pub fn main() -> u8 needs { Machine, std.sys.Process } {
         run(cli.parse_bytes<Command>(std.os.args_bytes())?)?
         0
     } catch {
-        Fault { message } => {
-            std.sys.Stdio.eprintln("zoxblood: $message")
+        Fault { message, cause } => {
+            std.sys.Stdio.eprintln("zoxblood: ${Fault.report(Fault { message, cause })}")
             1
         },
         Cancelled {} => 130,

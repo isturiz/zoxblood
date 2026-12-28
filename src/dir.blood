@@ -72,7 +72,7 @@ pub fn read_dirs(bytes: [u8]) -> Vec<Dir> fails { Fault } {
         try {
             if read_line(bytes[from..end])? is .Some(d) { dirs.push(d) }
         } catch {
-            Fault { message } => problems.push("line $number: $message"),
+            Fault { message, .. } => problems.push("line $number: $message"),
         }
         from = end + 1
     }
@@ -99,14 +99,14 @@ priv fn read_line(line: [u8]) -> Option<Dir> fails { Fault } {
     }
     if path_at == len { fail Fault { message: LAYOUT } }
     let time = text[time_at..time_end].clone()
-    let last_accessed = try { std.num.parse_u64(time)? } catch {
-        std.Malformed { .. } | std.Overflow { .. } => fail Fault { message: "could not parse timestamp: $time" },
+    let last_accessed = try { parse_whole(time, std.u64.MAX)? } catch {
+        Fault { message, .. } => fail Fault { message: "could not parse timestamp: $time: $message" },
     }
     let shown = text[rank_at..rank_end].clone()
     let rank = try { std.num.parse_f64(shown)? } catch {
-        std.Malformed { .. } => fail Fault { message: "could not parse rank: $shown" },
+        std.Malformed { .. } => fail Fault { message: "could not parse rank: $shown: invalid float literal" },
     }
-    if rank.is_nan() { fail Fault { message: "could not parse rank: $shown" } }
+    if rank.is_nan() { fail Fault { message: "could not parse rank: NaN" } }
     .Some(Dir { path: text[path_at..len].clone(), rank: std.f64.clamp(rank, MIN_RANK, MAX_RANK), last_accessed })
 }
 

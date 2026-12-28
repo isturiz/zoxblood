@@ -41,11 +41,9 @@ pub fn excluded_dirs() -> Vec<Glob> needs { std.sys.Env } fails { Fault } {
 /// The sum of all ranks above which they shrink.
 pub fn max_age() -> f64 needs { std.sys.Env } fails { Fault } {
     let .Some(text) = setting("_ZO_MAXAGE")? else { return 10000.0 }
-    let age = try { std.num.parse_u64(text)? } catch {
-        std.Malformed { .. } | std.Overflow { .. } => std.u64.MAX,
+    try { parse_whole(text, 0xFFFF_FFFF)?.to_f64() } catch {
+        Fault { message, .. } => fail Fault { message: "unable to parse _ZO_MAXAGE as integer: $text", cause: message.clone() },
     }
-    if age > 0xFFFF_FFFF { fail Fault { message: "unable to parse _ZO_MAXAGE as integer: $text" } }
-    age.to_f64()
 }
 
 pub fn resolves_symlinks() -> bool needs { std.sys.Env } { is_on("_ZO_RESOLVE_SYMLINKS") }

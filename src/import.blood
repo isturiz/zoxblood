@@ -125,7 +125,7 @@ priv fn read_file(path: str, layout: Layout) -> Imported needs { std.sys.Fs } fa
                 take(mut found, match layout { .Z => read_z_line(line)?, .Autojump => read_autojump_line(line)? })
             } catch {
                 std.Malformed { .. } => found.problems.push("$path:$number: invalid utf-8"),
-                Fault { message } => found.problems.push("$path:$number: $message"),
+                Fault { message, .. } => found.problems.push("$path:$number: $message"),
             }
         }
         from = end + 1
@@ -138,9 +138,9 @@ priv fn read_z_line(line: str) -> Dir fails { Fault } {
     try {
         let a = line.rsplit_once("|")?
         let b = a.before.rsplit_once("|")?
-        Dir { path: b.before.clone(), rank: std.num.parse_f64(b.after)?, last_accessed: std.num.parse_u64(a.after)? }
+        Dir { path: b.before.clone(), rank: std.num.parse_f64(b.after)?, last_accessed: parse_whole(a.after, std.u64.MAX)? }
     } catch {
-        std.Malformed { .. } | std.Overflow { .. } | NotFound { .. } => fail Fault { message: "invalid entry: $line" },
+        std.Malformed { .. } | NotFound { .. } | Fault { .. } => fail Fault { message: "invalid entry: $line" },
     }
 }
 
@@ -148,7 +148,7 @@ priv fn read_z_line(line: str) -> Dir fails { Fault } {
 priv fn read_autojump_line(line: str) -> Dir fails { Fault } {
     let parts = try { line.split_once("\t")? } catch { NotFound { .. } => fail Fault { message: "invalid entry: $line" } }
     let rank = try { std.num.parse_f64(parts.before)? } catch {
-        std.Malformed { .. } => fail Fault { message: "invalid rank: ${parts.before}" },
+        std.Malformed { .. } => fail Fault { message: "invalid rank: ${parts.before}: invalid float literal" },
     }
     // autojump's ranks grow without end, so they're squeezed between 0 and 1.
     Dir { path: parts.after.clone(), rank: 1.0 / (1.0 + std.f64.exp(-rank)), last_accessed: 0 }
@@ -162,7 +162,7 @@ priv fn atuin_history() -> Vec<u8> needs { std.sys.Process } fails { Fault } {
         e => fail io_fault("failed to run `atuin`; is it installed and on PATH?", e),
     }
     if out.stdout.is_empty() && !out.stderr.is_empty() {
-        fail Fault { message: "atuin failed\n${std.text.from_utf8_lossy(out.stderr).trim_end()}" }
+        fail Fault { message: "atuin failed", cause: std.text.from_utf8_lossy(out.stderr).trim_end().clone() }
     }
     out.stdout
 }
@@ -186,7 +186,7 @@ priv fn read_atuin(bytes: [u8]) -> Imported {
                 }
             } catch {
                 std.Malformed { .. } => found.problems.push("line $number: invalid utf-8"),
-                Fault { message } => found.problems.push("line $number: $message"),
+                Fault { message, .. } => found.problems.push("line $number: $message"),
             }
         }
         from = end + 1

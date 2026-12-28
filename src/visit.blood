@@ -25,6 +25,16 @@ priv fn absolute(path: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Fau
     resolve_from(flavor, if is_full(path) { "" } else { here()? }, path)
 }
 
+/// `path` with every symlink followed.
+priv fn real_path(path: str) -> str needs { std.sys.Fs } fails { Fault } {
+    try {
+        let real = std.sys.Fs.resolve(path)?
+        // `resolve` is fine with a last name that isn't there.
+        let _ = std.sys.Fs.stat(real)?
+        real
+    } catch { e => fail io_fault("could not resolve path: $path", e) }
+}
+
 priv fn is_dir(path: str) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind is .Dir } catch { std.sys.IoError { .. } => false }
 }
@@ -58,7 +68,7 @@ priv fn shrink(mut dirs: Vec<Dir>, max_age: f64) {
 }
 
 /// Counts a visit to each of `paths`.
-pub fn add(paths: [str], score: Option<f64>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Fault } {
+pub fn add(paths: [str], score: Option<f64>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Fault } {
     let oldest = max_age()?
     let globs = excluded_dirs()?
     let now = current_time()
@@ -70,7 +80,7 @@ pub fn add(paths: [str], score: Option<f64>) needs { std.sys.Env, std.sys.Fs, st
     let changed = false
     for typed in paths {
         let path = if resolves_symlinks() {
-            try { std.sys.Fs.resolve(typed)? } catch { e => fail io_fault("could not resolve path: $typed", e) }
+            real_path(typed)?
         } else { absolute(typed)? }
         let known = place_of(dirs, path)
         if is_excluded(path, globs) {
@@ -95,7 +105,7 @@ pub fn add(paths: [str], score: Option<f64>) needs { std.sys.Env, std.sys.Fs, st
 }
 
 /// Forgets each of `paths`, or none if one isn't known.
-pub fn remove(paths: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Fault } {
+pub fn remove(paths: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Fault } {
     let store = Store.open()?
     let lock = store.lock()?
     defer std.sys.Fs.Lock.release(move lock)
@@ -110,7 +120,7 @@ pub fn remove(paths: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fai
 }
 
 /// Adds `by` to the rank of `path` without counting it as a visit.
-pub fn adjust(path: str, by: f64) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Fault } {
+pub fn adjust(path: str, by: f64) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Fault } {
     let globs = excluded_dirs()?
     let store = Store.open()?
     let lock = store.lock()?
@@ -132,7 +142,7 @@ pub fn adjust(path: str, by: f64) needs { std.sys.Env, std.sys.Fs, std.sys.Clock
 }
 
 /// Forgets `path` if it's known.
-pub fn forget_path(path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Fault } {
+pub fn forget_path(path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Fault } {
     let store = Store.open()?
     let lock = store.lock()?
     defer std.sys.Fs.Lock.release(move lock)
@@ -145,7 +155,7 @@ pub fn forget_path(path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } f
 
 /// Puts the entries of the file in the order of their scores, the lowest first. The screen of
 /// `edit` shows them in the order of the file, so that they stay in place while they change.
-pub fn sort_file() needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Fault } {
+pub fn sort_file() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Fault } {
     let now = current_time()
     let store = Store.open()?
     let lock = store.lock()?

@@ -3,10 +3,49 @@ namespace zoxblood
 /// Why a command failed, in the words the user sees.
 @derive(Eq, Show)
 pub struct Fault {
-    pub message: str
+    pub message: str,
+    /// What was behind it, if that says more.
+    pub cause: str = "",
+}
+
+/// The message with its cause below.
+pub fn Fault.report(f: Fault) -> str {
+    if f.cause.is_empty() { f.message.clone() } else { "${f.message}\n\nCaused by:\n    ${f.cause.replace("\n", "\n    ")}" }
 }
 
 /// `what` failed on a file, for the reason the system gave.
-priv fn io_fault(what: str, e: std.sys.IoError) -> Fault {
-    Fault { message: "$what: ${std.sys.IoKind.message(e.kind)}" }
+priv fn io_fault(what: str, e: std.sys.IoError) -> Fault { Fault { message: what.clone(), cause: system_reason(e.kind) } }
+
+priv fn system_reason(kind: std.sys.IoKind) -> str {
+    let text = std.sys.IoKind.message(kind)
+    let code: i32 = match kind {
+        .NotFound => std.os.ENOENT,
+        .Denied => std.os.EACCES,
+        .NotPermitted => std.os.EPERM,
+        .Exists => std.os.EEXIST,
+        .NotDir => std.os.ENOTDIR,
+        .IsDir => std.os.EISDIR,
+        .NotEmpty => std.os.ENOTEMPTY,
+        .TimedOut => std.os.ETIMEDOUT,
+        .BrokenPipe => std.os.EPIPE,
+        .WouldBlock => std.os.EAGAIN,
+        .Invalid | .UnexpectedEof => std.os.EINVAL,
+        .Other { code } => code,
+    }
+    // Windows has numbers of its own.
+    if std.os.target() is .Windows { text } else { "$text (os error $code)" }
+}
+
+/// Reads a whole number up to `max`, or says why `text` isn't one.
+priv fn parse_whole(text: str, max: u64) -> u64 fails { Fault } {
+    let digits: view str = if text.len() > 1 && text.starts_with("+") { text[1..] } else { text }
+    if digits.is_empty() { fail Fault { message: "cannot parse integer from empty string" } }
+    for i in 0..digits.len() {
+        if digits.byte(i) < '0' || digits.byte(i) > '9' { fail Fault { message: "invalid digit found in string" } }
+    }
+    let n = try { std.num.parse_u64(digits)? } catch {
+        std.Malformed { .. } | std.Overflow { .. } => fail Fault { message: "number too large to fit in target type" },
+    }
+    if n > max { fail Fault { message: "number too large to fit in target type" } }
+    n
 }

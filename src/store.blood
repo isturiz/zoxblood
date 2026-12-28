@@ -5,15 +5,33 @@ namespace zoxblood
 priv const PATIENCE: std.time.Duration = std.time.Duration { ns: 5_000_000_000 }
 
 pub struct Store {
-    priv path: str,
-    /// The database of an older zoxide, for when there's no other. It's only read.
-    priv old: str,
+    priv path: str
 }
 
-pub fn Store.open() -> Store needs { std.sys.Env, std.sys.Fs } fails { Fault } {
+pub fn Store.open() -> Store needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Fault } {
     let path = join(data_dir()?, "db.txt")
     // A symlink stays; what it leads to is replaced.
-    Store { path: std.sys.Fs.resolve(path) ?? path, old: join(old_data_dir()?, "db.zo") }
+    let store = Store { path: std.sys.Fs.resolve(path) ?? path }
+    let old = join(old_data_dir()?, "db.zo")
+    if !(std.sys.Fs.exists(store.path) ?? true) && (std.sys.Fs.exists(old) ?? false) { store.convert(old)? }
+    store
+}
+
+/// Takes over the binary database of zoxide before 0.11, as zoxide does when it's updated.
+priv fn Store.convert(s: Store, old: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Fault } {
+    let globs = excluded_dirs()?
+    let lock = s.lock()?
+    defer std.sys.Fs.Lock.release(move lock)
+    // Another zoxblood may have been first.
+    if std.sys.Fs.exists(s.path) ?? true { return }
+    let .Some(bytes) = contents(old)? else { return }
+    std.sys.Stdio.eprintln("zoxblood: migrating database to the new format\n  from: $old\n  to:   ${s.path}")
+    let dirs = try { read_old_dirs(bytes)? } catch { e => fail unparsable(old, e) }
+    dirs.retain { d => !is_excluded(d.path, globs) }
+    s.write(dirs)?
+    try { std.sys.Fs.remove(old)? } catch {
+        e => std.sys.Stdio.eprintln("zoxblood: could not remove legacy database: $old: ${system_reason(e.kind)}"),
+    }
 }
 
 /// Keeps other zoxbloods from saving until it's released, so that no visit is lost between
@@ -30,7 +48,6 @@ pub fn Store.lock(s: Store) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock
 /// Every directory in the database. No file is no directories.
 pub fn Store.read(s: Store) -> Vec<Dir> needs { std.sys.Fs } fails { Fault } {
     if contents(s.path)? is .Some(bytes) { return try { read_dirs(bytes)? } catch { e => fail unparsable(s.path, e) } }
-    if contents(s.old)? is .Some(bytes) { return try { read_old_dirs(bytes)? } catch { e => fail unparsable(s.old, e) } }
     []
 }
 
@@ -41,7 +58,7 @@ priv fn contents(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Faul
     }
 }
 
-priv fn unparsable(path: str, e: Fault) -> Fault { Fault { message: "could not parse database: $path\n${e.message}" } }
+priv fn unparsable(path: str, e: Fault) -> Fault { Fault { message: "could not parse database: $path", cause: e.message.clone() } }
 
 /// Replaces the file in one step, with the permissions it had.
 ///

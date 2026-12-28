@@ -68,7 +68,7 @@ test "visits add up, and both can be forgotten" {
     // These paths are POSIX's; tests/integration.py covers Windows.
     if std.os.target() is .Windows { return }
     let env = std.sys.EnvMap.from([("_ZO_DATA_DIR", "/data"), ("HOME", "/w")])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Fixed, std.sys.Stdio.Null } {
         let _ = known()?
         add(["/w/foo", "/w/../w/foo/"], .None)?
         add(["/w/brsync"], .Some(2.5))?

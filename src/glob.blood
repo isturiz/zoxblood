@@ -42,10 +42,9 @@ pub fn Glob.for_system(flavor: std.path.PathFlavor, text: str) -> Glob fails { F
                     pieces.push(.Any)
                     continue
                 }
-                if i - from > 2 { fail bad_glob(text, "wildcards are either regular `*` or recursive `**`") }
-                if (from > 0 && !is_sep(flavor, text.byte(from - 1))) || (i < text.len() && !is_sep(flavor, text.byte(i))) {
-                    fail bad_glob(text, "recursive wildcards must form a single path component")
-                }
+                if i - from > 2 { fail bad_glob(text, from + 2, "wildcards are either regular `*` or recursive `**`") }
+                if from > 0 && !is_sep(flavor, text.byte(from - 1)) { fail bad_glob(text, from - 1, NOT_A_COMPONENT) }
+                if i < text.len() && !is_sep(flavor, text.byte(i)) { fail bad_glob(text, i, NOT_A_COMPONENT) }
                 if i < text.len() { i += 1 }
                 pieces.push(.Components)
             },
@@ -59,7 +58,14 @@ pub fn Glob.for_system(flavor: std.path.PathFlavor, text: str) -> Glob fails { F
     Glob { pieces, flavor }
 }
 
-priv fn bad_glob(text: str, why: str) -> Fault { Fault { message: "invalid glob in _ZO_EXCLUDE_DIRS: $text: $why" } }
+priv const NOT_A_COMPONENT: str = "recursive wildcards must form a single path component"
+
+/// The glob is wrong near byte `at`, which the message counts in characters.
+priv fn bad_glob(text: str, at: u64, why: str) -> Fault {
+    let place: u64 = 0
+    for i in 1..=at { if text.is_char_boundary(i) { place += 1 } }
+    Fault { message: "invalid glob in _ZO_EXCLUDE_DIRS: $text", cause: "Pattern syntax error near position $place: $why" }
+}
 
 /// Reads the class that starts at `open` and answers where it ends.
 priv fn parse_class(text: str, open: u64, mut pieces: Vec<Piece>) -> u64 fails { Fault } {
@@ -81,7 +87,7 @@ priv fn parse_class(text: str, open: u64, mut pieces: Vec<Piece>) -> u64 fails {
             ranges.push((low.c, low.c))
         }
     }
-    if at >= text.len() { fail bad_glob(text, "invalid range pattern") }
+    if at >= text.len() { fail bad_glob(text, open, "invalid range pattern") }
     pieces.push(.Class { negated, ranges })
     at + 1
 }

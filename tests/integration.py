@@ -43,6 +43,9 @@ class Box:
                 f.write(text)
 
 
+def renamed(text): return text.replace("zoxide", "zoxblood")
+
+
 def lines(text):
     """The entries without their times, which may differ by a second, and without their order."""
     return sorted(line.split("\t", 1)[1] for line in text.splitlines())
@@ -125,23 +128,43 @@ def an_older_zoxide(box, ours, theirs):
     for data in ("old-ours", "old-theirs"):
         os.makedirs(f"{box.root}/{data}")
         with open(f"{box.root}/{data}/db.zo", "wb") as f: f.write(old)
-    a = box.run(ours, "query", "-ls", data="old-ours")
-    check("the old format is read", a == (0, f"  50.0 {dirs[0][0]}\n  12.0 {dirs[1][0]}\n", ""), a)
-    if theirs: check("as zoxide does", a[:2] == box.run(theirs, "query", "-ls", data="old-theirs")[:2])
-    box.run(ours, "add", box.dirs[0], data="old-ours")
-    check("a visit converts it", lines(box.database("old-ours")) == lines(f"0\t0000013.50\t{dirs[0][0]}\n0\t0000003.00\t{dirs[1][0]}\n"))
-    with open(f"{box.root}/old-ours/db.zo", "wb") as f: f.write(old[:-3])
-    os.remove(f"{box.root}/old-ours/db.txt")
-    code, _, err = box.run(ours, "add", box.dirs[0], data="old-ours")
-    check("a damaged one isn't replaced", code == 1 and "corrupted data" in err and not os.path.exists(f"{box.root}/old-ours/db.txt"), err)
+    def both(*args):
+        x = box.run(ours, *args, data="old-ours")
+        y = box.run(theirs, *args, data="old-theirs") if theirs else None
+        return x, y and (y[0], y[1], renamed(y[2]).replace("old-theirs", "old-ours"))
+
+    a, b = both("query", "-ls")
+    check("the old format is read", a[:2] == (0, f"  50.0 {dirs[0][0]}\n  12.0 {dirs[1][0]}\n") and "migrating" in a[2], a)
+    if theirs: check("as zoxide does", a == b, f"  {a}\n  {b}")
+    check("and converted", os.listdir(f"{box.root}/old-ours") != [] and not os.path.exists(f"{box.root}/old-ours/db.zo") and
+          lines(box.database("old-ours")) == lines(f"0\t0000012.50\t{dirs[0][0]}\n0\t0000003.00\t{dirs[1][0]}\n"))
+    for data in ("old-ours", "old-theirs"):
+        with open(f"{box.root}/{data}/db.zo", "wb") as f: f.write(old[:-3])
+        if os.path.exists(f"{box.root}/{data}/db.txt"): os.remove(f"{box.root}/{data}/db.txt")
+    a, b = both("add", box.dirs[0])
+    check("a damaged one stays", a[0] == 1 and "corrupted data" in a[2] and os.listdir(f"{box.root}/old-ours").count("db.txt") == 0 and os.path.exists(f"{box.root}/old-ours/db.zo"), a)
+
+
+def complaints(box, ours, theirs):
+    """What goes wrong is said in the same words."""
+    d, whole = box.dirs[0], "1\t1\t%s\n" % box.dirs[0]
+    wrong = ["x\t1\t/a\n1\tx\t/a\n1\tnan\t/a\n1\t1\n99999999999999999999\t1\t/a\n", "".join(f"bad {i}\n" for i in range(12))]
+    cases = [("", ["query"], {}), ("", ["query", "nope"], {}), (whole, ["query", "--exclude", d], {}), ("", ["query"], {"_ZO_DATA_DIR": "rel"})]
+    cases += [("", ["query"], {"_ZO_EXCLUDE_DIRS": glob}) for glob in ("[", "/a/***", "/ż**", "/b/**c", "/a/[]", "*****")]
+    cases += [("", ["add", d], {"_ZO_MAXAGE": age}) for age in ("x", "", "99999999999", "-1", "1.5", "+", " 1")] + [(text, ["query"], {}) for text in wrong]
+    cases += [("", [verb, path], {}) for verb in ("add", "remove") for path in ("nope", "/nope")] + [("", ["add", "/nope"], {"_ZO_RESOLVE_SYMLINKS": "1"})]
+    cases += [("", ["import", tool], {}) for tool in ("z", "autojump", "fasd", "z.lua", "zsh-z", "atuin")] + [(whole, ["import", "z"], {})]
+    cases += [("", ["query", "-i"], {}), ("", ["edit"], {}), ("", ["edit", "increment", "/nope"], {})]
+    for text, args, env in cases:
+        box.fill(text)
+        a, b = box.run(ours, *args, **{"data": "ours", "_ZB_STRICT": "1", **env}), box.run(theirs, *args, **{"data": "theirs", **env})
+        said = renamed(b[2]).replace("/theirs/", "/ours/")
+        check(f"complaint of {args} {env}", a == (b[0], b[1], said), f"  {a}\n  {(b[0], b[1], said)}")
 
 
 def fake_program(box, name, script):
     with open(f"{box.root}/bin/{name}", "w") as f: f.write("#!/bin/sh\n" + script)
     os.chmod(f"{box.root}/bin/{name}", 0o755)
-
-
-def renamed(text): return text.replace("zoxide", "zoxblood")
 
 
 def imports(box, ours, theirs):
@@ -274,6 +297,67 @@ def in_shell(box, name, program):
     check(f"visits in {name} ({program})", all(f"\t{os.path.join(f, d)}\n" in known for d in ("with space", "brsync")), known)
 
 
+def type_in(argv, env, keys, wait=1.0):
+    """Runs a program in a terminal that answers what shells ask of one, and types `keys`."""
+    import fcntl, pty, select, struct, termios
+    pid, fd = pty.fork()
+    if pid == 0: os.execve(argv[0], argv, env)
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 200, 0, 0))
+    answers = {b"\x1b[6n": b"\x1b[1;1R", b"\x1b[5n": b"\x1b[0n", b"\x1b[c": b"\x1b[?62;c", b"\x1b[0c": b"\x1b[?62;c"}
+    seen = b""
+
+    def read(seconds):
+        nonlocal seen
+        end = time.time() + seconds
+        while time.time() < end:
+            if not select.select([fd], [], [], 0.05)[0]: continue
+            try: new = os.read(fd, 65536)
+            except OSError: return
+            seen += new
+            for question, answer in answers.items():
+                for _ in range(new.count(question)): os.write(fd, answer)
+
+    read(3 * wait)
+    for key in keys:
+        try: os.write(fd, key.encode())
+        except OSError: break
+        read(wait)
+    os.close(fd)
+    try: os.kill(pid, 9)
+    except ProcessLookupError: pass
+    os.waitpid(pid, 0)
+    return seen.decode(errors="replace")
+
+
+def at_terminal(box):
+    """What only works at a prompt: hooks, and completions with tab."""
+    f = f"{box.root}/f"
+    fake_program(box, "fzf", "tr '\\0' '\\n' | head -n 1")
+    init = {name: box.run(box.root + "/bin/zoxblood", "init", name)[1] for name in ("bash", "elvish", "fish", "nushell", "zsh")}
+    rc = {"bash": "", "zsh": "autoload -Uz compinit; compinit -u\n", "fish": "", "elvish": "", "nushell": ""}
+    for shell, program in {"bash": "bash", "zsh": "zsh", "fish": "fish", "elvish": "elvish", "nushell": "nu"}.items():
+        found, home, out = shutil.which(program), f"{box.root}/home-{shell}", f"{box.root}/out-{shell}"
+        if not found: continue
+        os.makedirs(home)
+        with open(home + "/.zshrc", "w") as file: file.write(rc[shell] + init[shell])
+        argv = {"bash": ["--noprofile", "--rcfile", home + "/.zshrc", "-i"], "zsh": ["-i"], "fish": ["-C", f"source {home}/.zshrc"],
+                "elvish": ["-rc", home + "/.zshrc"], "nushell": ["--config", home + "/.zshrc"]}[shell]
+        data = f"at-{shell}"
+        env = {**box.env, "HOME": home, "_ZO_DATA_DIR": f"{box.root}/{data}", "XDG_CONFIG_HOME": home, "XDG_DATA_HOME": home, "XDG_STATE_HOME": home, "XDG_CACHE_HOME": home}
+        save = {"elvish": f"echo $pwd >> {out}\r", "nushell": f'$"($env.PWD)(char nl)" | save --append {out}\r'}.get(shell, f"pwd >> {out}\r")
+        # Two visits, a jump, and then a completion: with fzf where zoxide has that, of a path where not.
+        tab = [f"z {f}/carm", "\t", "\r"] if shell in ("elvish", "nushell") else ["z wi ", "\t"]
+        seen = type_in([found, *argv], env, [f"cd {f}/brsync\r", f"cd '{f}/with space'\r", "cd /\r", "z brsync\r", save, *tab, save, save])
+        known = box.database(data) if os.path.exists(f"{box.root}/{data}/db.txt") else ""
+        check(f"the hook at a prompt of {shell}", f"\t{f}/with space\n" in known, f"{known}\n{seen[-1500:]}")
+        # As in zoxide, bash only completes from 4.4 on.
+        if shell == "bash" and subprocess.run([found, "-c", "echo $BASH_VERSINFO"], capture_output=True, text=True).stdout.strip() < "4": continue
+        went = open(out).read().splitlines() if os.path.exists(out) else []
+        want = f"{f}/carmine" if shell in ("elvish", "nushell") else f"{f}/with space"
+        check(f"z and tab at a prompt of {shell}", went[:1] == [f"{f}/brsync"] and want in went[1:], f"  {went}\n{seen[-2500:]!r}")
+    os.remove(box.root + "/bin/fzf")
+
+
 def in_shells(box):
     fake_program(box, "fzf", "tr '\\0' '\\n' | head -n 1")
     for name, programs in {"bash": ["bash"], "zsh": ["zsh"], "posix": ["dash", "ksh", "busybox"], "tcsh": ["tcsh"], "elvish": ["elvish"],
@@ -340,6 +424,7 @@ def main():
             against_zoxide(box, ours, o.zoxide, rng, o.rounds)
             scripts(box, ours, o.zoxide)
             imports(box, ours, o.zoxide)
+            if not WINDOWS: complaints(box, ours, o.zoxide)
             editing(box, ours, o.zoxide)
         else: print("skipped: no zoxide to compare with")
         at_once(box, ours)
@@ -354,6 +439,7 @@ def main():
         os.symlink(ours, box.root + "/bin/zoxblood")
         for d in ("f/brsync", "f/brsync-old", "f/carmine/src", "f/with space"): os.makedirs(f"{box.root}/{d}")
         in_shells(box)
+        at_terminal(box)
         if fish:
             in_fish(box, ours, fish)
             completions(fish)
