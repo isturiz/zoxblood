@@ -5,7 +5,7 @@
 
 Everything happens in a temporary directory, with a database of its own.
 """
-import argparse, concurrent.futures, os, random, shutil, struct, subprocess, sys, tempfile, time
+import argparse, concurrent.futures, difflib, itertools, os, random, shutil, struct, subprocess, sys, tempfile, time
 
 NAMES = ["foo", "bar", "baz", "Foo Bar", "foobar", "src", "lib", "żółw", "ŻÓŁW2", "a", "ab", "x-y", "node_modules"]
 WORDS = ["foo", "FO", "bar", "ba", "src", "/", "a", "foo/b", "żół", "o b", "zzz", "", "x-y", "/src"]
@@ -75,6 +75,23 @@ def against_zoxide(box, ours, theirs, rng, rounds):
         b = box.run(theirs, *command, data="theirs", **env)
         same = a[:2] == b[:2] and bool(a[2]) == bool(b[2]) and lines(box.database("ours")) == lines(box.database("theirs"))
         check(f"round {n}", same, f"  {command} {env}\n  ours   {a}\n  theirs {b}")
+
+
+SHELLS = "bash elvish fish nushell posix powershell tcsh xonsh zsh ksh".split()
+
+
+def setups():
+    """Every way to run `init`: its options and the variables it looks at."""
+    for shell, cmd, hook, echo, resolve in itertools.product(SHELLS, ([], ["--cmd", "j"], ["--no-cmd"]), ("none", "prompt", "pwd"), "01", "01"):
+        yield ["init", shell, "--hook", hook, *cmd], {"_ZO_ECHO": echo, "_ZO_RESOLVE_SYMLINKS": resolve}
+
+
+def scripts(box, ours, theirs):
+    for args, env in setups():
+        a, b = box.run(ours, *args, **env), box.run(theirs, *args, **env)
+        want = b[1].replace("ajeetdsouza/zoxide", "isturiz/zoxblood").replace("zoxide", "zoxblood").replace("Zoxide", "Zoxblood")
+        diff = "\n".join(list(difflib.unified_diff(want.splitlines(), a[1].splitlines(), "zoxide", "zoxblood", lineterm="", n=1))[:12])
+        check(f"{args} {env}", (a[0], a[1]) == (0, want), diff or repr((a[1][-80:], want[-80:])))
 
 
 def at_once(box, ours):
@@ -175,7 +192,9 @@ def main():
     ours, fish, rng = os.path.abspath(o.binary), shutil.which("fish"), random.Random(o.seed)
     with tempfile.TemporaryDirectory() as root:
         box = Box(root, rng)
-        if o.zoxide: against_zoxide(box, ours, o.zoxide, rng, o.rounds)
+        if o.zoxide:
+            against_zoxide(box, ours, o.zoxide, rng, o.rounds)
+            scripts(box, ours, o.zoxide)
         else: print("skipped: no zoxide to compare with")
         at_once(box, ours)
         file_details(box, ours)

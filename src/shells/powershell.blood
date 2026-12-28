@@ -1,0 +1,161 @@
+namespace zoxblood
+
+/// See `render` for the lines that start with `%`.
+priv const POWERSHELL: str = r##"# =============================================================================
+#
+# Utility functions for zoxblood.
+#
+
+# Call zoxblood binary, returning the output as UTF-8.
+function global:__zoxblood_bin {
+    $encoding = [Console]::OutputEncoding
+    try {
+        [Console]::OutputEncoding = [System.Text.Utf8Encoding]::new()
+        $result = zoxblood @args
+        return $result
+    } finally {
+        [Console]::OutputEncoding = $encoding
+    }
+}
+
+# pwd based on zoxblood's format.
+function global:__zoxblood_pwd {
+    $cwd = Microsoft.PowerShell.Management\Get-Location
+    if ($cwd.Provider.Name -eq "FileSystem") {
+        $cwd.ProviderPath
+    }
+}
+
+# cd + custom logic based on the value of _ZO_ECHO.
+function global:__zoxblood_cd($dir, $literal) {
+    $dir = if ($literal) {
+        if ($null -eq $dir) {
+            Microsoft.PowerShell.Management\Set-Location -Passthru
+        } else {
+            Microsoft.PowerShell.Management\Set-Location -LiteralPath $dir -Passthru -ErrorAction Stop
+        }
+    } else {
+        if ($dir -eq '-' -and ($PSVersionTable.PSVersion -lt 6.1)) {
+            Microsoft.PowerShell.Utility\Write-Error "cd - is not supported below PowerShell 6.1. Please upgrade your version of PowerShell."
+        }
+        elseif ($dir -eq '+' -and ($PSVersionTable.PSVersion -lt 6.2)) {
+            Microsoft.PowerShell.Utility\Write-Error "cd + is not supported below PowerShell 6.2. Please upgrade your version of PowerShell."
+        }
+        else {
+            Microsoft.PowerShell.Management\Set-Location -Path $dir -Passthru -ErrorAction Stop
+        }
+    }
+%if echo
+    Microsoft.PowerShell.Utility\Write-Output $dir.Path
+%end
+}
+
+# =============================================================================
+#
+# Hook configuration for zoxblood.
+#
+
+%if none
+# -- not configured --
+%else
+%if prompt
+# Hook to add new entries to the database.
+function global:__zoxblood_hook {
+    $result = __zoxblood_pwd
+    if ($null -ne $result) {
+        zoxblood add "--" $result
+    }
+}
+%end
+%if pwd
+# Hook to add new entries to the database.
+$global:__zoxblood_oldpwd = __zoxblood_pwd
+function global:__zoxblood_hook {
+    $result = __zoxblood_pwd
+    if ($result -ne $global:__zoxblood_oldpwd) {
+        if ($null -ne $result) {
+            zoxblood add "--" $result
+        }
+        $global:__zoxblood_oldpwd = $result
+    }
+}
+%end
+
+# Initialize hook.
+$global:__zoxblood_hooked = (Microsoft.PowerShell.Utility\Get-Variable __zoxblood_hooked -ErrorAction Ignore -ValueOnly)
+if ($global:__zoxblood_hooked -ne 1) {
+    $global:__zoxblood_hooked = 1
+    $global:__zoxblood_prompt_old = $function:prompt
+
+    function global:prompt {
+        if ($null -ne $__zoxblood_prompt_old) {
+            & $__zoxblood_prompt_old
+        }
+        $exitCode = Microsoft.PowerShell.Utility\Get-Variable LASTEXITCODE -Scope Global -ErrorAction Ignore -ValueOnly
+        $null = __zoxblood_hook
+        $global:LASTEXITCODE = $exitCode
+    }
+}
+%end
+
+# =============================================================================
+#
+# When using zoxblood with --no-cmd, alias these internal functions as desired.
+#
+
+# Jump to a directory using only keywords.
+function global:__zoxblood_z {
+    if ($args.Length -eq 0) {
+        __zoxblood_cd $null $true
+    }
+    elseif ($args.Length -eq 1 -and ($args[0] -eq '-' -or $args[0] -eq '+')) {
+        __zoxblood_cd $args[0] $false
+    }
+    elseif ($args.Length -eq 1 -and (Microsoft.PowerShell.Management\Test-Path -PathType Container -LiteralPath $args[0])) {
+        __zoxblood_cd $args[0] $true
+    }
+    elseif ($args.Length -eq 1 -and (Microsoft.PowerShell.Management\Test-Path -PathType Container -Path $args[0] )) {
+        __zoxblood_cd $args[0] $false
+    }
+    else {
+        $result = __zoxblood_pwd
+        if ($null -ne $result) {
+            $result = __zoxblood_bin query --exclude $result "--" @args
+        }
+        else {
+            $result = __zoxblood_bin query "--" @args
+        }
+        if ($LASTEXITCODE -eq 0) {
+            __zoxblood_cd $result $true
+        }
+    }
+}
+
+# Jump to a directory using interactive search.
+function global:__zoxblood_zi {
+    $result = __zoxblood_bin query -i "--" @args
+    if ($LASTEXITCODE -eq 0) {
+        __zoxblood_cd $result $true
+    }
+}
+
+# =============================================================================
+#
+# Commands for zoxblood. Disable these using --no-cmd.
+#
+%if cmd
+
+Microsoft.PowerShell.Utility\Set-Alias -Name @cmd@ -Value __zoxblood_z -Option AllScope -Scope Global -Force
+Microsoft.PowerShell.Utility\Set-Alias -Name @cmd@i -Value __zoxblood_zi -Option AllScope -Scope Global -Force
+%else
+
+# -- not configured --
+%end
+
+# =============================================================================
+#
+# To initialize zoxblood, add this to your configuration (find it by running
+# `echo $profile` in PowerShell):
+#
+# Invoke-Expression (& { (zoxblood init powershell | Out-String) })
+"##

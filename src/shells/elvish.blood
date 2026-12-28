@@ -1,0 +1,117 @@
+namespace zoxblood
+
+/// See `render` for the lines that start with `%`.
+priv const ELVISH: str = r##"use builtin
+use path
+
+# =============================================================================
+#
+# Utility functions for zoxblood.
+#
+
+# cd + custom logic based on the value of _ZO_ECHO.
+fn __zoxblood_cd {|path|
+    builtin:cd $path
+%if echo
+    builtin:echo $pwd
+%end
+}
+
+# =============================================================================
+#
+# Hook configuration for zoxblood.
+#
+
+# Initialize hook to track previous directory.
+var oldpwd = $builtin:pwd
+set builtin:before-chdir = [$@builtin:before-chdir {|_| set oldpwd = $builtin:pwd }]
+
+# Initialize hook to add directories to zoxblood.
+%if none
+# -- not configured --
+%else
+if (builtin:not (builtin:eq $E:__zoxblood_shlvl $E:SHLVL)) {
+    set E:__zoxblood_shlvl = $E:SHLVL
+%if prompt
+    set edit:before-readline = [$@edit:before-readline {|| zoxblood add -- $pwd }]
+%end
+%if pwd
+    set builtin:after-chdir = [$@builtin:after-chdir {|_| zoxblood add -- $pwd }]
+%end
+}
+%end
+
+# =============================================================================
+#
+# When using zoxblood with --no-cmd, alias these internal functions as desired.
+#
+
+# Jump to a directory using only keywords.
+fn __zoxblood_z {|@rest|
+    if (builtin:eq [] $rest) {
+        __zoxblood_cd ~
+    } elif (builtin:eq [-] $rest) {
+        __zoxblood_cd $oldpwd
+    } elif (and ('builtin:==' (builtin:count $rest) 1) (path:is-dir &follow-symlink=$true $rest[0])) {
+        __zoxblood_cd $rest[0]
+    } else {
+        var path
+        try {
+            set path = (zoxblood query --exclude $pwd -- $@rest)
+        } catch {
+        } else {
+            __zoxblood_cd $path
+        }
+    }
+}
+edit:add-var __zoxblood_z~ $__zoxblood_z~
+
+# Jump to a directory using interactive search.
+fn __zoxblood_zi {|@rest|
+    var path
+    try {
+        set path = (zoxblood query --interactive -- $@rest)
+    } catch {
+    } else {
+        __zoxblood_cd $path
+    }
+}
+edit:add-var __zoxblood_zi~ $__zoxblood_zi~
+
+# =============================================================================
+#
+# Commands for zoxblood. Disable these using --no-cmd.
+#
+%if cmd
+
+edit:add-var @cmd@~ $__zoxblood_z~
+edit:add-var @cmd@i~ $__zoxblood_zi~
+
+# Load completions.
+fn __zoxblood_z_complete {|@rest|
+    if (!= (builtin:count $rest) 2) {
+        builtin:return
+    }
+    edit:complete-filename $rest[1] |
+        builtin:each {|completion|
+            var dir = $completion[stem]
+            if (path:is-dir $dir) {
+                builtin:put $dir
+            }
+        }
+}
+set edit:completion:arg-completer[@cmd@] = $__zoxblood_z_complete~
+%else
+
+# -- not configured --
+%end
+
+# =============================================================================
+#
+# To initialize zoxblood, add this to your configuration (usually
+# ~/.elvish/rc.elv):
+#
+#   eval (zoxblood init elvish | slurp)
+#
+# Note: zoxblood only supports elvish v0.18.0 and above.
+"##

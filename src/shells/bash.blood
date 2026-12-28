@@ -1,0 +1,214 @@
+namespace zoxblood
+
+priv const BASH_PWD: (str, str) = (r"\builtin pwd -L", r"\builtin pwd -P")
+
+/// See `render` for the lines that start with `%`.
+priv const BASH: str = r##"# shellcheck shell=bash
+
+# =============================================================================
+#
+# Utility functions for zoxblood.
+#
+
+# pwd based on the value of _ZO_RESOLVE_SYMLINKS.
+function __zoxblood_pwd() {
+%if windows
+    \command cygpath -w "$(@pwd@)"
+%else
+    @pwd@
+%end
+}
+
+# cd + custom logic based on the value of _ZO_ECHO.
+function __zoxblood_cd() {
+    # shellcheck disable=SC2164
+    \builtin cd -- "$@"@echo@
+}
+
+# =============================================================================
+#
+# Hook configuration for zoxblood.
+#
+%if not none
+
+# Hook to add new entries to the database.
+%if prompt
+function __zoxblood_hook() {
+    \builtin local -r retval="$?"
+    __zoxblood_hook_ok=1
+    if [[ -o history ]]; then
+        # shellcheck disable=SC2312
+        \command zoxblood add -- "$(__zoxblood_pwd)"
+    fi
+    return "${retval}"
+}
+%end
+%if pwd
+__zoxblood_oldpwd="$(__zoxblood_pwd)"
+
+function __zoxblood_hook() {
+    \builtin local -r retval="$?"
+    __zoxblood_hook_ok=1
+    \builtin local pwd_tmp
+    pwd_tmp="$(__zoxblood_pwd)"
+    if [[ ${__zoxblood_oldpwd} != "${pwd_tmp}" ]]; then
+        __zoxblood_oldpwd="${pwd_tmp}"
+        if [[ -o history ]]; then
+            \command zoxblood add -- "${__zoxblood_oldpwd}"
+        fi
+    fi
+    return "${retval}"
+}
+%end
+
+# Initialize hook.
+if [[ ${PROMPT_COMMAND:=} != *'__zoxblood_hook'* ]]; then
+    if [[ "$(declare -p PROMPT_COMMAND 2>&1)" == "declare -a"* ]]; then
+        PROMPT_COMMAND=("${PROMPT_COMMAND[@]}" '__zoxblood_hook || \builtin true')
+    else
+        # shellcheck disable=SC2128,SC2178
+        PROMPT_COMMAND="${PROMPT_COMMAND%"${PROMPT_COMMAND##*[![:space:];]}"}"
+        # shellcheck disable=SC2128,SC2178
+        PROMPT_COMMAND="${PROMPT_COMMAND:+${PROMPT_COMMAND};}__zoxblood_hook"
+    fi
+fi
+%end
+
+# Report common issues.
+function __zoxblood_doctor() {
+%if none
+    return 0
+%else
+    [[ ${_ZO_DOCTOR:-1} -eq 0 ]] && return 0
+    [[ -n ${__zoxblood_hook_ok:-} ]] && return 0
+    [[ $- == *i* ]] || return 0
+
+    _ZO_DOCTOR=0
+    \builtin printf '%s\n' \
+        'zoxblood: detected a possible configuration issue.' \
+        'Please ensure that zoxblood is initialized right at the end of your shell configuration file (usually ~/.bashrc).' \
+        '' \
+        'If the issue persists, consider filing an issue at:' \
+        'https://github.com/isturiz/zoxblood/issues' \
+        '' \
+        'Disable this message by setting _ZO_DOCTOR=0.' \
+        '' >&2
+%end
+}
+
+# =============================================================================
+#
+# When using zoxblood with --no-cmd, alias these internal functions as desired.
+#
+
+__zoxblood_z_prefix='z#'
+
+# Jump to a directory using only keywords.
+function __zoxblood_z() {
+    __zoxblood_doctor
+
+    # shellcheck disable=SC2199
+    if [[ $# -eq 0 ]]; then
+        __zoxblood_cd ~
+    elif [[ $# -eq 1 && $1 == '-' ]]; then
+        __zoxblood_cd "${OLDPWD}"
+    elif [[ $# -eq 1 ]] && (\builtin cd -- "$1") &>/dev/null; then
+        __zoxblood_cd "$1"
+    elif [[ $# -eq 2 && $1 == '--' ]]; then
+        __zoxblood_cd "$2"
+    elif [[ ${@: -1} == "${__zoxblood_z_prefix}"?* ]]; then
+        # shellcheck disable=SC2124
+        \builtin local result="${@: -1}"
+        __zoxblood_cd "${result:${#__zoxblood_z_prefix}}"
+    else
+        \builtin local result
+        # shellcheck disable=SC2312
+        result="$(\command zoxblood query --exclude "$(__zoxblood_pwd)" -- "$@")" &&
+            __zoxblood_cd "${result}"
+    fi
+}
+
+# Jump to a directory using interactive search.
+function __zoxblood_zi() {
+    __zoxblood_doctor
+    \builtin local result
+    result="$(\command zoxblood query --interactive -- "$@")" && __zoxblood_cd "${result}"
+}
+
+# =============================================================================
+#
+# Commands for zoxblood. Disable these using --no-cmd.
+#
+%if cmd
+
+\builtin unalias @cmd@ &>/dev/null || \builtin true
+function @cmd@() {
+    __zoxblood_z "$@"
+}
+
+\builtin unalias @cmd@i &>/dev/null || \builtin true
+function @cmd@i() {
+    __zoxblood_zi "$@"
+}
+
+# Load completions.
+# - Bash 4.4+ is required to use `@Q`.
+# - Completions require line editing. Since Bash supports only two modes of
+#   line editing (`vim` and `emacs`), we check if either them is enabled.
+# - Completions don't work on `dumb` terminals.
+if [[ ${BASH_VERSINFO[0]:-0} -eq 4 && ${BASH_VERSINFO[1]:-0} -ge 4 || ${BASH_VERSINFO[0]:-0} -ge 5 ]] &&
+    [[ :"${SHELLOPTS}": =~ :(vi|emacs): && ${TERM} != 'dumb' ]]; then
+
+    function __zoxblood_z_complete_helper() {
+        READLINE_LINE="@cmd@ ${__zoxblood_result@Q}"
+        READLINE_POINT=${#READLINE_LINE}
+        bind '"\e[0n": accept-line'
+        \builtin printf '\e[5n' >/dev/tty
+    }
+
+    function __zoxblood_z_complete() {
+        # Only show completions when the cursor is at the end of the line.
+        [[ ${#COMP_WORDS[@]} -eq $((COMP_CWORD + 1)) ]] || return
+
+        # If there is only one argument, use `cd` completions.
+        if [[ ${#COMP_WORDS[@]} -eq 2 ]]; then
+            \builtin mapfile -t COMPREPLY < <(
+                \builtin compgen -A directory -- "${COMP_WORDS[-1]}" || \builtin true
+            )
+        # If there is a space after the last word, use interactive selection.
+        elif [[ -z ${COMP_WORDS[-1]} ]]; then
+            # shellcheck disable=SC2312
+            if __zoxblood_result="$(\command zoxblood query --exclude "$(__zoxblood_pwd)" --interactive -- "${COMP_WORDS[@]:1:${#COMP_WORDS[@]}-2}" 2>/dev/null)"; then
+                # In case the terminal does not respond to \e[5n or another
+                # mechanism steals the response, it is still worth completing
+                # the directory in the command line.
+                COMPREPLY=("${__zoxblood_z_prefix}${__zoxblood_result}/")
+
+                # Note: We here call "bind" without prefixing "\builtin" to be
+                # compatible with frameworks like ble.sh, which emulates Bash's
+                # builtin "bind".
+                bind -x '"\e[0n": __zoxblood_z_complete_helper'
+                \builtin printf '\e[5n' >/dev/tty
+            else
+                # The interactive selection was cancelled. fzf has drawn over
+                # the prompt, so redraw the current line.
+                bind '"\e[0n": redraw-current-line'
+                \builtin printf '\e[5n' >/dev/tty
+            fi
+        fi
+    }
+
+    \builtin complete -F __zoxblood_z_complete -o filenames -- @cmd@
+    \builtin complete -r @cmd@i &>/dev/null || \builtin true
+fi
+%else
+
+# -- not configured --
+%end
+
+# =============================================================================
+#
+# To initialize zoxblood, add this to your shell configuration file (usually ~/.bashrc):
+#
+# eval "$(zoxblood init bash)"
+"##

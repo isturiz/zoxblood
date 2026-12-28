@@ -1,0 +1,146 @@
+namespace zoxblood
+
+priv const POSIX_PWD: (str, str) = (r"\command pwd -L", r"\command pwd -P")
+
+/// See `render` for the lines that start with `%`.
+priv const POSIX: str = r##"# shellcheck shell=sh
+
+# =============================================================================
+#
+# Utility functions for zoxblood.
+#
+
+# pwd based on the value of _ZO_RESOLVE_SYMLINKS.
+%if windows
+if \command -v cygpath >/dev/null
+then
+  __zoxblood_pwd() {
+    \command cygpath -w "$(@pwd@)"
+  }
+else
+  __zoxblood_pwd() {
+    @pwd@
+  }
+fi
+%else
+__zoxblood_pwd() {
+    @pwd@
+}
+%end
+
+# cd + custom logic based on the value of _ZO_ECHO.
+__zoxblood_cd() {
+    # shellcheck disable=SC2164
+    \command cd -- "$@"@echo@
+}
+
+# =============================================================================
+#
+# Hook configuration for zoxblood.
+#
+
+%if none
+# -- not configured --
+%end
+%if prompt
+# Hook to add new entries to the database.
+__zoxblood_hook() {
+    \command zoxblood add -- "$(__zoxblood_pwd || \command true)"
+}
+
+# Initialize hook.
+if [ "${PS1:=}" = "${PS1#*\$(__zoxblood_hook)}" ]; then
+    PS1="${PS1}\$(__zoxblood_hook)"
+fi
+%end
+%if pwd
+\command printf "%s\n%s\n" \
+    "zoxblood: PWD hooks are not supported on POSIX shells." \
+    "        Use 'zoxblood init posix --hook prompt' instead."
+%end
+
+# Report common issues.
+__zoxblood_doctor() {
+%if not prompt
+    return 0
+%else
+    [ "${_ZO_DOCTOR:-1}" -eq 0 ] && return 0
+    case "${PS1:-}" in
+    *__zoxblood_hook*) return 0 ;;
+    *) ;;
+    esac
+
+    _ZO_DOCTOR=0
+    \command printf '%s\n' \
+        'zoxblood: detected a possible configuration issue.' \
+        'Please ensure that zoxblood is initialized right at the end of your shell configuration file.' \
+        '' \
+        'If the issue persists, consider filing an issue at:' \
+        'https://github.com/isturiz/zoxblood/issues' \
+        '' \
+        'Disable this message by setting _ZO_DOCTOR=0.' \
+        '' >&2
+%end
+}
+
+# =============================================================================
+#
+# When using zoxblood with --no-cmd, alias these internal functions as desired.
+#
+
+# Jump to a directory using only keywords.
+__zoxblood_z() {
+    __zoxblood_doctor
+
+    if [ "$#" -eq 0 ]; then
+        __zoxblood_cd ~
+    elif [ "$#" -eq 1 ] && [ "$1" = '-' ]; then
+        if [ -n "${OLDPWD}" ]; then
+            __zoxblood_cd "${OLDPWD}"
+        else
+            # shellcheck disable=SC2016
+            \command printf 'zoxblood: $OLDPWD is not set'
+            return 1
+        fi
+    elif [ "$#" -eq 1 ] && (\command cd -- "$1") >/dev/null 2>&1; then
+        __zoxblood_cd "$1"
+    elif [ "$#" -eq 2 ] && [ "$1" = '--' ]; then
+        __zoxblood_cd "$2"
+    else
+        __zoxblood_result="$(\command zoxblood query --exclude "$(__zoxblood_pwd || \command true)" -- "$@")" &&
+            __zoxblood_cd "${__zoxblood_result}"
+    fi
+}
+
+# Jump to a directory using interactive search.
+__zoxblood_zi() {
+    __zoxblood_doctor
+    __zoxblood_result="$(\command zoxblood query --interactive -- "$@")" && __zoxblood_cd "${__zoxblood_result}"
+}
+
+# =============================================================================
+#
+# Commands for zoxblood. Disable these using --no-cmd.
+#
+%if cmd
+
+\command unalias @cmd@ >/dev/null 2>&1 || \true
+@cmd@() {
+    __zoxblood_z "$@"
+}
+
+\command unalias @cmd@i >/dev/null 2>&1 || \true
+@cmd@i() {
+    __zoxblood_zi "$@"
+}
+%else
+
+# -- not configured --
+%end
+
+# =============================================================================
+#
+# To initialize zoxblood, add this to your configuration:
+#
+# eval "$(zoxblood init posix --hook prompt)"
+"##

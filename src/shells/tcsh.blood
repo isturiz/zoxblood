@@ -1,0 +1,77 @@
+namespace zoxblood
+
+priv const TCSH_PWD: (str, str) = (r"pwd -L", r"pwd -P")
+
+/// See `render` for the lines that start with `%`.
+priv const TCSH: str = r##"# =============================================================================
+#
+# Hook configuration for zoxblood.
+#
+%if not none
+
+# Hook to add new entries to the database.
+%if prompt
+alias __zoxblood_hook 'zoxblood add -- "`@pwd@`"'
+%end
+%if pwd
+set __zoxblood_pwd_old = "`@pwd@`"
+alias __zoxblood_hook 'set __zoxblood_pwd_tmp = "`@pwd@`"; test "$__zoxblood_pwd_tmp" != "$__zoxblood_pwd_old" && zoxblood add -- "$__zoxblood_pwd_tmp"; set __zoxblood_pwd_old = "$__zoxblood_pwd_tmp"'
+%end
+
+# Initialize hook.
+set __zoxblood_precmd = "`alias precmd`"
+if ( "$__zoxblood_precmd" !~ *__zoxblood_hook* ) then
+    if ( "$__zoxblood_precmd" == "" ) then
+        alias precmd '__zoxblood_hook'
+    else
+        alias precmd "$__zoxblood_precmd"';__zoxblood_hook'
+    endif
+endif
+unset __zoxblood_precmd
+%end
+
+# =============================================================================
+#
+# When using zoxblood with --no-cmd, alias these internal functions as desired.
+#
+
+# Jump to a directory using only keywords.
+alias __zoxblood_z 'set __zoxblood_args = (\!*)\
+if ("$#__zoxblood_args" == 0) then\
+    cd ~\
+else\
+    if ("$#__zoxblood_args" == 1 && "$__zoxblood_args[1]" == "-") then\
+        cd -\
+    else if ("$#__zoxblood_args" == 1 && -d "$__zoxblood_args[1]") then\
+        cd "$__zoxblood_args[1]"\
+    else\
+        set __zoxblood_pwd = "`@pwd@`"\
+        set __zoxblood_result = "`zoxblood query --exclude '"'"'$__zoxblood_pwd'"'"' -- $__zoxblood_args`" && cd "$__zoxblood_result"\
+    endif\
+endif'
+
+# Jump to a directory using interactive search.
+alias __zoxblood_zi 'set __zoxblood_args = (\!*)\
+set __zoxblood_pwd = "`@pwd@`"\
+set __zoxblood_result = "`zoxblood query --exclude '"'"'$__zoxblood_pwd'"'"' --interactive -- $__zoxblood_args`" && cd "$__zoxblood_result"'
+
+# =============================================================================
+#
+# Commands for zoxblood. Disable these using --no-cmd.
+#
+%if cmd
+
+alias @cmd@ __zoxblood_z
+alias @cmd@i __zoxblood_zi
+%else
+
+# -- not configured --
+%end
+
+# =============================================================================
+#
+# To initialize zoxblood, add this to your shell configuration file (usually ~/.tcshrc):
+#
+#     zoxblood init tcsh > ~/.zoxblood.tcsh
+#     source ~/.zoxblood.tcsh
+"##

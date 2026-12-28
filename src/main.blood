@@ -10,6 +10,7 @@ namespace zoxblood
   _ZO_DATA_DIR          Path for the database, shared with zoxide
   _ZO_ECHO              Print the matched directory before navigating to it when set to 1
   _ZO_EXCLUDE_DIRS      List of directory globs to be excluded
+  _ZO_FZF_OPTS          Custom flags to pass to fzf
   _ZO_MAXAGE            Maximum total age after which entries start getting deleted
   _ZO_RESOLVE_SYMLINKS  Resolve symlinks when storing paths
   _ZB_STRICT            Choose exactly as zoxide would when set to 1"#,
@@ -17,7 +18,8 @@ namespace zoxblood
 pub enum Command {
     @cli.Command(help: "Add a new directory or increment its rank")
     Add {
-        @cli.Command(positional: true, complete: "dirs", help: "The directories") paths: Vec<str>,
+        @cli.Command(positional: true, complete: "dirs", help: "The directory") path: str,
+        @cli.Command(positional: true, complete: "dirs", help: "And others") paths: Vec<str>,
         @cli.Command(short: "s", help: "How much to add to the rank, instead of 1") score: Option<f64>,
     },
     @cli.Command(help: "Search for a directory in the database")
@@ -34,7 +36,7 @@ pub enum Command {
     Init {
         @cli.Command(positional: true, help: "The shell") shell: Shell,
         @cli.Command(default: "z", last_wins: true, value_name: "cmd", help: "Changes the prefix of the z and zi commands") cmd: str,
-        @cli.Command(help: "Prevents zoxblood from defining the z and zi commands") no_cmd: bool,
+        @cli.Command(alias: "no-aliases", help: "Prevents zoxblood from defining the z and zi commands") no_cmd: bool,
         @cli.Command(default: "pwd", last_wins: true, value_name: "when", help: "Changes how often zoxblood increments a directory's score") hook: Hook,
     },
     @cli.Command(help: "Remove a directory from the database")
@@ -42,9 +44,6 @@ pub enum Command {
         @cli.Command(positional: true, complete: "dirs", help: "The directories") paths: Vec<str>,
     },
 }
-
-@derive(cli.Value, Copy)
-pub enum Shell { Fish }
 
 bundle Machine = { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
 
@@ -102,9 +101,10 @@ priv fn second_best(dirs: [Dir], s: Search, globs: [Glob]) -> Dir needs { Machin
 
 priv fn run(c: Command) needs { Machine, std.sys.Process } fails { Fault, Cancelled } {
     match c {
-        .Add { paths, score } => {
-            if paths.is_empty() { fail Fault { message: "add needs a directory" } }
-            add(paths, score)?
+        .Add { path, paths, score } => {
+            let all: Vec<str> = [path.clone()]
+            for p in paths { all.push(p.clone()) }
+            add(all, score)?
         },
         .Query { keywords, all, interactive, list, score, exclude, base_dir } => {
             let base: Option<str> = if base_dir is .Some(dir) { .Some(absolute(dir)?) } else { .None }
@@ -114,8 +114,8 @@ priv fn run(c: Command) needs { Machine, std.sys.Process } fails { Fault, Cancel
             }
             run_query(s, if interactive { .Choice } else if list { .List } else { .First }, score)?
         },
-        .Init { shell: .Fish, cmd, no_cmd, hook } => {
-            print(fish_script(Setup {
+        .Init { shell, cmd, no_cmd, hook } => {
+            print(init_script(shell, Setup {
                 cmd: if no_cmd { "" } else { cmd.clone() }, hook, echo: echoes(), resolve_symlinks: resolves_symlinks(),
             }))?
         },

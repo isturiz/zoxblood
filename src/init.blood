@@ -1,0 +1,87 @@
+/// What `zoxblood init` prints. The scripts in `shells` follow zoxide's line by line.
+namespace zoxblood
+
+@derive(cli.Value, Copy, Eq, Show)
+pub enum Shell {
+    Bash,
+    Elvish,
+    Fish,
+    Nushell,
+    @cli.Value(alias: "ksh")
+    Posix,
+    Powershell,
+    Tcsh,
+    Xonsh,
+    Zsh,
+}
+
+@derive(cli.Value, Copy, Eq, Show)
+pub enum Hook { None, Prompt, Pwd }
+
+pub struct Setup {
+    /// The name of the command, `z` if the user has no other wish. Empty for no commands.
+    pub cmd: str,
+    pub hook: Hook,
+    pub echo: bool,
+    pub resolve_symlinks: bool,
+}
+
+pub fn init_script(shell: Shell, s: Setup) -> str {
+    match shell {
+        .Bash => render(BASH, BASH_PWD, s),
+        .Elvish => render(ELVISH, ("", ""), s),
+        .Fish => render(FISH, FISH_PWD, s),
+        .Nushell => render(NUSHELL, ("", ""), s),
+        .Posix => render(POSIX, POSIX_PWD, s),
+        .Powershell => render(POWERSHELL, ("", ""), s),
+        .Tcsh => render(TCSH, TCSH_PWD, s),
+        .Xonsh => render(XONSH, ("", ""), s),
+        .Zsh => render(ZSH, ZSH_PWD, s),
+    }
+}
+
+/// Fills in a script. A line `%if NAME`, or `%if not NAME`, starts lines that only some setups
+/// have, up to `%else` or `%end`. `pwd` has the commands that print the current directory as the
+/// shell and as the system know it.
+priv fn render(script: str, pwd: (str, str), s: Setup) -> str {
+    let out = ""
+    // Whether each `%if` around the line holds.
+    let open: Vec<bool> = []
+    for line in script.lines() {
+        if line.starts_with("%if not ") {
+            open.push(!holds(line[8..], s))
+        } else if line.starts_with("%if ") {
+            open.push(holds(line[4..], s))
+        } else if line == "%else" {
+            let last = open.len() - 1
+            open[last] = !open[last]
+        } else if line == "%end" {
+            open.truncate(open.len() - 1)
+        } else if open.all({ on => on }) {
+            out.push(fill(line, pwd, s))
+            out.push("\n")
+        }
+    }
+    out
+}
+
+priv fn holds(name: str, s: Setup) -> bool {
+    match name {
+        "cmd" => !s.cmd.is_empty(),
+        "echo" => s.echo,
+        "resolve" => s.resolve_symlinks,
+        "none" => s.hook is .None,
+        "prompt" => s.hook is .Prompt,
+        "pwd" => s.hook is .Pwd,
+        "windows" => std.os.target() is .Windows,
+        _ => false,
+    }
+}
+
+priv fn fill(line: str, pwd: (str, str), s: Setup) -> str {
+    if !line.contains("@") { return line.clone() }
+    line.replace("@cmd or cd@", if s.cmd.is_empty() { "cd" } else { s.cmd })
+        .replace("@cmd@", s.cmd)
+        .replace("@pwd@", if s.resolve_symlinks { pwd.1 } else { pwd.0 })
+        .replace("@echo@", if s.echo { " && __zoxblood_pwd" } else { "" })
+}

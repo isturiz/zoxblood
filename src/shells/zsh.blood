@@ -1,0 +1,185 @@
+namespace zoxblood
+
+priv const ZSH_PWD: (str, str) = (r"\builtin pwd -L", r"\builtin pwd -P")
+
+/// See `render` for the lines that start with `%`.
+priv const ZSH: str = r##"# shellcheck shell=bash
+
+# =============================================================================
+#
+# Utility functions for zoxblood.
+#
+
+# pwd based on the value of _ZO_RESOLVE_SYMLINKS.
+function __zoxblood_pwd() {
+%if windows
+    \command cygpath -w "$(@pwd@)"
+%else
+    @pwd@
+%end
+}
+
+# cd + custom logic based on the value of _ZO_ECHO.
+function __zoxblood_cd() {
+    # shellcheck disable=SC2164
+    \builtin cd -- "$@"@echo@
+}
+
+# =============================================================================
+#
+# Hook configuration for zoxblood.
+#
+
+# Hook to add new entries to the database.
+function __zoxblood_hook() {
+    # shellcheck disable=SC2312
+    \command zoxblood add -- "$(__zoxblood_pwd)"
+}
+
+# Initialize hook.
+\builtin typeset -ga precmd_functions
+\builtin typeset -ga chpwd_functions
+# shellcheck disable=SC2034,SC2296
+precmd_functions=("${(@)precmd_functions:#__zoxblood_hook}")
+# shellcheck disable=SC2034,SC2296
+chpwd_functions=("${(@)chpwd_functions:#__zoxblood_hook}")
+%if prompt
+precmd_functions+=(__zoxblood_hook)
+%end
+%if pwd
+chpwd_functions+=(__zoxblood_hook)
+%end
+
+# Report common issues.
+function __zoxblood_doctor() {
+%if none
+    return 0
+%else
+    [[ ${_ZO_DOCTOR:-1} -ne 0 ]] || return 0
+    [[ $- == *i* ]] || return 0
+%if prompt
+    [[ ${precmd_functions[(Ie)__zoxblood_hook]:-} -eq 0 ]] || return 0
+%end
+%if pwd
+    [[ ${chpwd_functions[(Ie)__zoxblood_hook]:-} -eq 0 ]] || return 0
+%end
+
+    _ZO_DOCTOR=0
+    \builtin printf '%s\n' \
+        'zoxblood: detected a possible configuration issue.' \
+        'Please ensure that zoxblood is initialized right at the end of your shell configuration file (usually ~/.zshrc).' \
+        '' \
+        'If the issue persists, consider filing an issue at:' \
+        'https://github.com/isturiz/zoxblood/issues' \
+        '' \
+        'Disable this message by setting _ZO_DOCTOR=0.' \
+        '' >&2
+%end
+}
+
+# =============================================================================
+#
+# When using zoxblood with --no-cmd, alias these internal functions as desired.
+#
+
+# Jump to a directory using only keywords.
+function __zoxblood_z() {
+    __zoxblood_doctor
+    if [[ "$#" -eq 0 ]]; then
+        __zoxblood_cd ~
+    elif [[ "$#" -eq 1 ]] && [[ "$1" = '-' ]]; then
+        __zoxblood_cd "${OLDPWD}"
+    elif [[ "$#" -eq 1 ]] && { [[ "$1" =~ ^[-+][0-9]+$ ]] || (\builtin cd -q -- "$1") &>/dev/null; }; then
+        __zoxblood_cd "$1"
+    elif [[ "$#" -eq 2 ]] && [[ "$1" = "--" ]]; then
+        __zoxblood_cd "$2"
+    else
+        \builtin local result
+        # shellcheck disable=SC2312
+        result="$(\command zoxblood query --exclude "$(__zoxblood_pwd)" -- "$@")" && __zoxblood_cd "${result}"
+    fi
+}
+
+# Jump to a directory using interactive search.
+function __zoxblood_zi() {
+    __zoxblood_doctor
+    \builtin local result
+    result="$(\command zoxblood query --interactive -- "$@")" && __zoxblood_cd "${result}"
+}
+
+# =============================================================================
+#
+# Commands for zoxblood. Disable these using --no-cmd.
+#
+%if cmd
+
+function @cmd@() {
+    __zoxblood_z "$@"
+}
+
+function @cmd@i() {
+    __zoxblood_zi "$@"
+}
+%else
+
+# -- not configured --
+%end
+
+# Completions.
+if [[ -o zle ]]; then
+    __zoxblood_result=''
+
+    function __zoxblood_z_complete() {
+        # Only show completions when the cursor is at the end of the line.
+        # shellcheck disable=SC2154
+        [[ "${#words[@]}" -eq "${CURRENT}" ]] || return 0
+
+        if [[ "${#words[@]}" -eq 2 ]]; then
+            # Show completions for local directories.
+            _cd -/
+
+        elif [[ "${words[-1]}" == '' ]]; then
+            # Show completions for Space-Tab.
+            # shellcheck disable=SC2086
+            __zoxblood_result="$(\command zoxblood query --exclude "$(__zoxblood_pwd || \builtin true)" --interactive -- ${words[2,-1]} 2>/dev/null)" || __zoxblood_result=''
+
+            # Set a result to ensure completion doesn't re-run
+            compadd -Q -S "" -- ""
+
+            # Bind '\e[0n' to helper function.
+            \builtin bindkey '\e[0n' '__zoxblood_z_complete_helper'
+            # Sends query device status code, which results in a '\e[0n' being sent to console input.
+            \builtin printf '\e[5n'
+
+            # Report that the completion was successful, so that we don't fall back
+            # to another completion function.
+            return 0
+        fi
+    }
+
+    function __zoxblood_z_complete_helper() {
+        if [[ -n "${__zoxblood_result}" ]]; then
+            # shellcheck disable=SC2034,SC2296
+            BUFFER="@cmd or cd@ ${(q-)__zoxblood_result}"
+            __zoxblood_result=''
+            \builtin zle reset-prompt
+            \builtin zle accept-line
+        else
+            \builtin zle reset-prompt
+        fi
+    }
+    \builtin zle -N __zoxblood_z_complete_helper
+%if cmd
+
+    if [[ "${+functions[compdef]}" -ne 0 ]]; then
+        \compdef __zoxblood_z_complete @cmd@
+    fi
+%end
+fi
+
+# =============================================================================
+#
+# To initialize zoxblood, add this to your shell configuration file (usually ~/.zshrc):
+#
+# eval "$(zoxblood init zsh)"
+"##

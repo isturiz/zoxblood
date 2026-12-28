@@ -29,15 +29,22 @@ Build it with [Blood](https://github.com/anomalyco/blood) 0.0.25, and put
 blood build --release zoxblood.main -o build/zoxblood
 ```
 
-Then add this to `~/.config/fish/config.fish`:
+Then add it to your shell's configuration, at the end:
 
-```fish
-zoxblood init fish | source
-```
+| Shell | File | Line |
+|---|---|---|
+| bash | `~/.bashrc` | `eval "$(zoxblood init bash)"` |
+| elvish | `~/.elvish/rc.elv` | `eval (zoxblood init elvish \| slurp)` |
+| fish | `~/.config/fish/config.fish` | `zoxblood init fish \| source` |
+| nushell | the one in `$nu.config-path` | `source ~/.zoxblood.nu`, after `zoxblood init nushell \| save -f ~/.zoxblood.nu` |
+| powershell | the one in `$profile` | `Invoke-Expression (& { (zoxblood init powershell \| Out-String) })` |
+| tcsh | `~/.tcshrc` | `source ~/.zoxblood.tcsh`, after `zoxblood init tcsh > ~/.zoxblood.tcsh` |
+| xonsh | `~/.xonshrc` | `execx($(zoxblood init xonsh), 'exec', __xonsh__.ctx, filename='zoxblood')` |
+| zsh | `~/.zshrc` | `eval "$(zoxblood init zsh)"` |
+| other POSIX shells | theirs | `eval "$(zoxblood init posix --hook prompt)"` |
 
 `--cmd`, `--hook` and `--no-cmd` do what they do in zoxide, and so do its
-environment variables. fish is the only shell it sets up. There's no `edit` or
-`import`.
+environment variables. There's no `edit` or `import`.
 
 ## What differs from zoxide
 
