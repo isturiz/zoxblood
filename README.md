@@ -78,19 +78,19 @@ Medians of 200 runs each on an Apple M5 Pro, against zoxide 0.11.0 from Homebrew
 
 | Command | Directories | zoxide | zoxblood |
 |---|---:|---:|---:|
-| `add` | 100 | 5.9 ms | 3.0 ms |
-| `query` | 100 | 5.8 ms | 2.1 ms |
-| `query --list` | 100 | 6.3 ms | 2.4 ms |
-| `add` | 10,000 | 8.4 ms | 5.2 ms |
-| `query` | 10,000 | 9.0 ms | 4.2 ms |
-| `query --list` | 10,000 | 11.3 ms | 5.5 ms |
+| `add` | 100 | 6.9 ms | 4.0 ms |
+| `query` | 100 | 7.5 ms | 3.2 ms |
+| `query --list` | 100 | 7.0 ms | 3.0 ms |
+| `add` | 10,000 | 10.5 ms | 7.6 ms |
+| `query` | 10,000 | 11.0 ms | 5.6 ms |
+| `query --list` | 10,000 | 11.2 ms | 5.5 ms |
 
 Most of the difference is in saving. zoxide saves after every query, and waits
 until the disk has it for good. zoxblood only makes sure that a crash can't leave
 a damaged file, though it may undo the last visits.
 
-It takes more memory, up to 8.9 MiB where zoxide takes 5.3, and the program is
-1.15 MB instead of 1.02. `tests/bench.py` measures all of this.
+It takes more memory, up to 9.0 MiB where zoxide takes 5.3, and the program is
+1.27 MB instead of 1.02. `tests/bench.py` measures all of this.
 
 zoxblood is an independent port. It isn't affiliated with zoxide or its author.
 
