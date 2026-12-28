@@ -18,7 +18,7 @@ pub fn data_dir() -> str needs { std.sys.Env } fails { Fault } {
     }
     if std.sys.Env.var("XDG_DATA_HOME") is .Some(base) && std.path.is_abs(base) { return std.path.join(base, "zoxide") }
     let .Some(home) = std.sys.home_dir() else {
-        fail Fault { message: "could not find the data directory, please set _ZO_DATA_DIR" }
+        fail Fault { message: "could not find data directory, please set _ZO_DATA_DIR manually" }
     }
     std.path.join(home, ".local/share/zoxide")
 }

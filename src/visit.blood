@@ -15,7 +15,7 @@ priv fn here() -> str needs { std.sys.Env, std.sys.Fs } fails { Fault } {
             if (std.sys.Fs.resolve(shown) ?? "") == real { return std.path.normalize(shown) }
         }
         real
-    } catch { e => fail io_fault("could not get the current directory", e) }
+    } catch { e => fail io_fault("could not get current directory", e) }
 }
 
 /// `path` from the root, without `.` and `..`, symlinks as they are.
@@ -105,4 +105,50 @@ pub fn remove(paths: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fai
         drop_dir(mut dirs, i)
     }
     if !paths.is_empty() { store.write(dirs)? }
+}
+
+/// Adds `by` to the rank of `path` without counting it as a visit.
+pub fn adjust(path: str, by: f64) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Fault } {
+    let globs = excluded_dirs()?
+    let store = Store.open()?
+    let lock = store.lock()?
+    defer std.sys.Fs.Lock.release(move lock)
+    let dirs = store.read()?
+    let known = place_of(dirs, path)
+    if is_excluded(path, globs) {
+        let .Some(i) = known else { return }
+        drop_dir(mut dirs, i)
+    } else {
+        if !is_dir(path) { fail Fault { message: "not a directory: $path" } }
+        if known is .Some(i) {
+            dirs[i].rank = std.f64.max(dirs[i].rank + by, 0.0)
+        } else {
+            dirs.push(Dir { path: path.clone(), rank: std.f64.max(by, 0.0), last_accessed: current_time() })
+        }
+    }
+    store.write(dirs)?
+}
+
+/// Forgets `path` if it's known.
+pub fn forget_path(path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Fault } {
+    let store = Store.open()?
+    let lock = store.lock()?
+    defer std.sys.Fs.Lock.release(move lock)
+    let dirs = store.read()?
+    if place_of(dirs, path) is .Some(i) {
+        drop_dir(mut dirs, i)
+        store.write(dirs)?
+    }
+}
+
+/// Puts the entries of the file in the order of their scores, the lowest first. The screen of
+/// `edit` shows them in the order of the file, so that they stay in place while they change.
+pub fn sort_file() needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Fault } {
+    let now = current_time()
+    let store = Store.open()?
+    let lock = store.lock()?
+    defer std.sys.Fs.Lock.release(move lock)
+    let dirs = store.read()?
+    dirs.sort_by({ a, b => if a.score(now) < b.score(now) { .Less } else if a.score(now) > b.score(now) { .Greater } else { .Equal } })
+    store.write(dirs)?
 }

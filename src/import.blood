@@ -1,0 +1,202 @@
+/// Taking over the history of similar tools. Where each keeps it is what the tool itself does.
+namespace zoxblood
+
+@derive(cli.Value, Copy)
+pub enum Source {
+    Atuin,
+    Autojump,
+    Fasd,
+    Z,
+    @cli.Value(name: "z.lua")
+    ZLua,
+    @cli.Value(name: "zsh-z")
+    ZshZ,
+}
+
+/// What an import found, and what it couldn't use, as the user will read it.
+pub struct Imported {
+    pub dirs: Vec<Dir>,
+    pub problems: Vec<str>,
+}
+
+/// Takes `d` if its path is from the root. Others could be anywhere.
+priv fn take(mut found: Imported, move d: Dir) {
+    if std.path.is_abs(d.path) {
+        found.dirs.push(d)
+    } else {
+        found.problems.push("skipping relative path: ${std.text.fmt_quoted(d.path)}")
+    }
+}
+
+/// Adds the directories of `source` to the database, which must be empty unless `merge` is set.
+pub fn import(source: Source, merge: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    let globs = excluded_dirs()?
+    let store = Store.open()?
+    let lock = store.lock()?
+    defer std.sys.Fs.Lock.release(move lock)
+    let dirs = store.read()?
+    if !merge && !dirs.is_empty() { fail Fault { message: "current database is not empty, specify --merge to continue anyway" } }
+
+    let found = match source {
+        .Atuin => read_atuin(atuin_history()?),
+        .Autojump => read_file(autojump_file()?, .Autojump)?,
+        .Fasd => read_file(from_home("_FASD_DATA", ".fasd")?, .Z)?,
+        .Z => read_file(from_home("_Z_DATA", ".z")?, .Z)?,
+        .ZLua => read_file(z_lua_file()?, .Z)?,
+        .ZshZ => read_file(if set_path("ZSHZ_DATA")? is .Some(path) { path } else { from_home("_Z_DATA", ".z")? }, .Z)?,
+    }
+    for problem in found.problems { std.sys.Stdio.eprintln(problem) }
+    let before = dirs.len()
+    for d in found.dirs {
+        if !is_excluded(d.path, globs) { dirs.push(d.clone()) }
+    }
+    if dirs.len() == before { return }
+    let merged = merge_dirs(dirs)
+    shrink(mut merged, max_age()?)
+    store.write(merged)?
+}
+
+/// One entry for each path: ranks add up, and the latest visit counts.
+priv fn merge_dirs(dirs: [Dir]) -> Vec<Dir> {
+    let out: Vec<Dir> = []
+    let places: Map<str, u64> = Map.new()
+    for d in dirs {
+        if places.lookup(d.path) is .Some(i) {
+            out[i].rank += d.rank
+            out[i].last_accessed = std.num.max(out[i].last_accessed, d.last_accessed)
+        } else {
+            places.insert(d.path.clone(), out.len())
+            out.push(d.clone())
+        }
+    }
+    out
+}
+
+/// A variable with a path, unless it's empty.
+priv fn set_path(name: str) -> Option<str> needs { std.sys.Env } fails { Fault } {
+    if setting(name)? is .Some(path) && !path.is_empty() { .Some(path.clone()) } else { .None }
+}
+
+priv fn in_home(path: str) -> str needs { std.sys.Env } fails { Fault } {
+    let .Some(home) = std.sys.home_dir() else { fail Fault { message: "could not find home directory" } }
+    std.path.join(home, path)
+}
+
+priv fn from_home(name: str, file: str) -> str needs { std.sys.Env } fails { Fault } {
+    if set_path(name)? is .Some(path) { path } else { in_home(file)? }
+}
+
+priv fn autojump_file() -> str needs { std.sys.Env } fails { Fault } {
+    if std.os.target() is .MacOs { return in_home("Library/autojump/autojump.txt")? }
+    if setting("XDG_DATA_HOME")? is .Some(base) { return std.path.join(base, "autojump/autojump.txt") }
+    in_home(".local/share/autojump/autojump.txt")?
+}
+
+/// z.lua has another file when it runs in fish.
+priv fn z_lua_file() -> str needs { std.sys.Env, std.sys.Fs } fails { Fault } {
+    let usual = in_home(".zlua")?
+    // Under Cygwin the variable can have a path that only Windows knows.
+    if set_path("_ZL_DATA")? is .Some(path) && !std.path.has_win_prefix(path) { usual = path }
+    if std.sys.Fs.exists(usual) ?? true { return usual }
+    let in_fish = if set_path("XDG_DATA_HOME")? is .Some(base) { std.path.join(base, "zlua/zlua.txt") } else { in_home(".local/share/zlua/zlua.txt")? }
+    if std.sys.Fs.exists(in_fish) ?? true { in_fish } else { usual }
+}
+
+/// How a file has its lines.
+@derive(Copy)
+priv enum Layout { Z, Autojump }
+
+priv fn read_file(path: str, layout: Layout) -> Imported needs { std.sys.Fs } fails { Fault } {
+    let bytes = try { std.sys.Fs.read(path)? } catch { e => fail io_fault("could not read ${std.text.fmt_quoted(path)}", e) }
+    let found = Imported { dirs: [], problems: [] }
+    let number: u64 = 0
+    let from: u64 = 0
+    while from < bytes.len() {
+        number += 1
+        let end = std.bytes.find_byte(bytes, from, bytes.len(), '\n')
+        let len = if end > from && bytes[end - 1] == '\r' { end - 1 } else { end }
+        if len > from {
+            try {
+                let line = std.text.from_utf8_slice(bytes[from..len])?
+                take(mut found, match layout { .Z => read_z_line(line)?, .Autojump => read_autojump_line(line)? })
+            } catch {
+                std.Malformed { .. } => found.problems.push("$path:$number: invalid utf-8"),
+                Fault { message } => found.problems.push("$path:$number: $message"),
+            }
+        }
+        from = end + 1
+    }
+    found
+}
+
+/// `path|rank|time`, which z, fasd, z.lua and zsh-z share. The path may have a `|` too.
+priv fn read_z_line(line: str) -> Dir fails { Fault } {
+    try {
+        let a = line.rsplit_once("|")?
+        let b = a.before.rsplit_once("|")?
+        Dir { path: b.before.clone(), rank: std.num.parse_f64(b.after)?, last_accessed: std.num.parse_u64(a.after)? }
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } | NotFound { .. } => fail Fault { message: "invalid entry: $line" },
+    }
+}
+
+/// `rank`, a tab and `path`.
+priv fn read_autojump_line(line: str) -> Dir fails { Fault } {
+    let parts = try { line.split_once("\t")? } catch { NotFound { .. } => fail Fault { message: "invalid entry: $line" } }
+    let rank = try { std.num.parse_f64(parts.before)? } catch {
+        std.Malformed { .. } => fail Fault { message: "invalid rank: ${parts.before}" },
+    }
+    // autojump's ranks grow without end, so they're squeezed between 0 and 1.
+    Dir { path: parts.after.clone(), rank: 1.0 / (1.0 + std.f64.exp(-rank)), last_accessed: 0 }
+}
+
+priv fn atuin_history() -> Vec<u8> needs { std.sys.Process } fails { Fault } {
+    let command = std.sys.command("atuin")
+    // Its times are local unless told otherwise.
+    command.args = ["history", "list", "--format={time}\t{directory}", "--print0", "--tz=utc"]
+    let out = try { std.sys.run_bytes(command, std.u64.MAX)? } catch {
+        e => fail io_fault("failed to run `atuin`; is it installed and on PATH?", e),
+    }
+    if out.stdout.is_empty() && !out.stderr.is_empty() {
+        fail Fault { message: "atuin failed\n${std.text.from_utf8_lossy(out.stderr).trim_end()}" }
+    }
+    out.stdout
+}
+
+/// `time`, a tab and `path`, each ending in a zero byte. Commands in a row in one directory are
+/// one visit.
+priv fn read_atuin(bytes: [u8]) -> Imported {
+    let found = Imported { dirs: [], problems: [] }
+    let last: Option<str> = .None
+    let number: u64 = 0
+    let from: u64 = 0
+    while from < bytes.len() {
+        number += 1
+        let end = std.bytes.find_byte(bytes, from, bytes.len(), 0)
+        if end > from {
+            try {
+                let d = read_atuin_entry(std.text.from_utf8_slice(bytes[from..end])?)?
+                if last != .Some(d.path.clone()) {
+                    last = .Some(d.path.clone())
+                    take(mut found, d)
+                }
+            } catch {
+                std.Malformed { .. } => found.problems.push("line $number: invalid utf-8"),
+                Fault { message } => found.problems.push("line $number: $message"),
+            }
+        }
+        from = end + 1
+    }
+    found
+}
+
+priv fn read_atuin_entry(entry: str) -> Dir fails { Fault } {
+    let parts = try { entry.split_once("\t")? } catch { NotFound { .. } => fail Fault { message: "invalid entry: $entry" } }
+    let ns = try {
+        if parts.before.len() != 19 || parts.before.byte(10) != ' ' { fail std.Malformed { at: 0 } }
+        std.time.parse_rfc3339("${parts.before.replace(" ", "T")}Z")?.ns
+    } catch {
+        std.Malformed { .. } => fail Fault { message: "invalid timestamp: ${std.text.fmt_quoted(parts.before)}" },
+    }
+    Dir { path: parts.after.clone(), rank: 1.0, last_accessed: if ns < 0 { 0 } else { ns.to_u64() / 1_000_000_000 } }
+}

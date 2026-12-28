@@ -11,25 +11,59 @@ priv const LOOK: [str; 11] = [
     "--height=45%", "--info=inline", "--layout=reverse", "--tabstop=1", "--exit-0",
 ]
 
-/// Shows `dirs` with their scores and answers the line that was chosen.
-pub fn choose(dirs: [Dir], now: u64) -> str needs { std.sys.Env, std.sys.Process } fails { Fault, Cancelled } {
-    let command = std.sys.command("fzf")
-    for arg in ALWAYS { command.args.push(arg.clone()) }
-    if setting("_ZO_FZF_OPTS")? is .Some(options) {
-        command.env = .Some(environment([("FZF_DEFAULT_OPTS", options.clone())]))
-    } else {
-        for arg in LOOK { command.args.push(arg.clone()) }
-        // The preview runs in a plain shell, whichever the user has.
-        command.args.push(if std.os.target() is .Linux {
-            "--preview=\\command -p ls -Cp --color=always --group-directories-first {2..}"
-        } else {
-            "--preview=\\command -p ls -Cp {2..}"
-        })
-        command.args.push("--preview-window=down,30%,sharp")
-        command.env = .Some(environment([("CLICOLOR", "1"), ("CLICOLOR_FORCE", "1"), ("SHELL", "sh")]))
-    }
+/// The keys of `edit` run this program again, which answers with the new list.
+priv const EDIT_LOOK: [str; 13] = [
+    "--exact", "--no-sort",
+    "--bind=btab:up,ctrl-r:reload(zoxblood edit reload),ctrl-d:reload(zoxblood edit delete {2..}),ctrl-w:reload(zoxblood edit increment {2..}),ctrl-s:reload(zoxblood edit decrement {2..}),ctrl-z:ignore,double-click:ignore,enter:abort,start:reload(zoxblood edit reload),tab:down",
+    "--cycle", "--keep-right", "--border=sharp", "--border-label=  zoxblood-edit  ",
+    "--header=ctrl-r:reload   \tctrl-d:delete\nctrl-w:increment\tctrl-s:decrement\n\n SCORE\tPATH",
+    "--info=inline", "--layout=reverse", "--padding=1,0,0,0", "--color=label:bold", "--tabstop=1",
+]
+
+/// `dirs` as fzf reads them.
+pub fn fzf_list(dirs: [Dir], now: u64) -> str {
     let list = ""
     for d in dirs { list.push("${show_score(d.score(now))}\t${d.path}\0") }
+    list
+}
+
+/// Shows the screen of `edit` until the user leaves it.
+pub fn show_editor() needs { std.sys.Env, std.sys.Process } fails { Fault, Cancelled } {
+    let _ = run_fzf(with_preview(fzf(EDIT_LOOK)), "")?
+}
+
+/// Shows `dirs` with their scores and answers the line that was chosen.
+pub fn choose(dirs: [Dir], now: u64) -> str needs { std.sys.Env, std.sys.Process } fails { Fault, Cancelled } {
+    let list = fzf_list(dirs, now)
+    if setting("_ZO_FZF_OPTS")? is .Some(options) {
+        let command = fzf([])
+        command.env = .Some(environment([("FZF_DEFAULT_OPTS", options.clone())]))
+        return run_fzf(command, list)?
+    }
+    run_fzf(with_preview(fzf(LOOK)), list)?
+}
+
+priv fn fzf(look: [str]) -> std.sys.Command {
+    let command = std.sys.command("fzf")
+    for arg in ALWAYS { command.args.push(arg.clone()) }
+    for arg in look { command.args.push(arg.clone()) }
+    command
+}
+
+/// The preview runs in a plain shell, whichever the user has.
+priv fn with_preview(move command: std.sys.Command) -> std.sys.Command needs { std.sys.Env } {
+    command.args.push(if std.os.target() is .Linux {
+        "--preview=\\command -p ls -Cp --color=always --group-directories-first {2..}"
+    } else {
+        "--preview=\\command -p ls -Cp {2..}"
+    })
+    command.args.push("--preview-window=down,30%,sharp")
+    command.env = .Some(environment([("CLICOLOR", "1"), ("CLICOLOR_FORCE", "1"), ("SHELL", "sh")]))
+    command
+}
+
+/// Runs fzf on `list` and answers what it printed.
+priv fn run_fzf(command: std.sys.Command, list: str) -> str needs { std.sys.Process } fails { Fault, Cancelled } {
     let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: false, reset_sigpipe: true }
     let fzf = try { std.sys.spawn_io(command, options)? } catch {
         std.sys.IoError { kind: .NotFound, .. } => fail Fault { message: "could not find fzf, is it installed?" },
@@ -42,13 +76,14 @@ pub fn choose(dirs: [Dir], now: u64) -> str needs { std.sys.Env, std.sys.Process
         while fzf.read_stdout_some(mut chosen)? > 0 {}
         .None
     } catch { e => .Some(e) }
-    let exit = try { fzf.wait()? } catch { e => fail io_fault("could not wait for fzf", e) }
-    if problem is .Some(e) { fail io_fault("could not talk to fzf", e) }
+    let exit = try { fzf.wait()? } catch { e => fail io_fault("wait failed on fzf", e) }
+    if problem is .Some(e) { fail io_fault("could not write to fzf", e) }
     match exit {
-        .Code { code: 0 } => try { chosen.to_str()? } catch { std.Malformed { .. } => fail Fault { message: "could not read what fzf answered" } },
+        .Code { code: 0 } => try { chosen.to_str()? } catch { std.Malformed { .. } => fail Fault { message: "failed to read from fzf: stream did not contain valid UTF-8" } },
         .Code { code: 1 } => fail Fault { message: "no match found" },
         .Code { code: 2 } => fail Fault { message: "fzf returned an error" },
         .Code { code: 130 } => fail Cancelled {},
+        .Code { code } if code < 128 || code == 255 => fail Fault { message: "fzf returned an unknown error" },
         _ => fail Fault { message: "fzf was terminated" },
     }
 }

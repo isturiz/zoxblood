@@ -37,11 +37,11 @@ pub fn Store.read(s: Store) -> Vec<Dir> needs { std.sys.Fs } fails { Fault } {
 priv fn contents(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Fault } {
     try { .Some(std.sys.Fs.read(path)?) } catch {
         std.sys.IoError { kind: .NotFound, .. } => .None,
-        e => fail io_fault("could not read the database: $path", e),
+        e => fail io_fault("could not read from database: $path", e),
     }
 }
 
-priv fn unparsable(path: str, e: Fault) -> Fault { Fault { message: "could not parse the database: $path\n${e.message}" } }
+priv fn unparsable(path: str, e: Fault) -> Fault { Fault { message: "could not parse database: $path\n${e.message}" } }
 
 /// Replaces the file in one step, with the permissions it had.
 ///
@@ -67,6 +67,6 @@ pub fn Store.write(s: Store, dirs: [Dir]) needs { std.sys.Fs } fails { Fault } {
             },
         }
     } catch {
-        e => fail io_fault("could not write the database: ${s.path}", e),
+        e => fail io_fault("could not write to database: ${s.path}", e),
     }
 }

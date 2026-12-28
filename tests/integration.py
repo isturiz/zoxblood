@@ -5,7 +5,7 @@
 
 Everything happens in a temporary directory, with a database of its own.
 """
-import argparse, concurrent.futures, difflib, itertools, os, random, shutil, struct, subprocess, sys, tempfile, time
+import argparse, concurrent.futures, difflib, itertools, os, random, re, shutil, struct, subprocess, sys, tempfile, time
 
 NAMES = ["foo", "bar", "baz", "Foo Bar", "foobar", "src", "lib", "żółw", "ŻÓŁW2", "a", "ab", "x-y", "node_modules"]
 WORDS = ["foo", "FO", "bar", "ba", "src", "/", "a", "foo/b", "żół", "o b", "zzz", "", "x-y", "/src"]
@@ -133,10 +133,78 @@ def an_older_zoxide(box, ours, theirs):
     check("a damaged one isn't replaced", code == 1 and "corrupted data" in err and not os.path.exists(f"{box.root}/old-ours/db.txt"), err)
 
 
+def fake_program(box, name, script):
+    with open(f"{box.root}/bin/{name}", "w") as f: f.write("#!/bin/sh\n" + script)
+    os.chmod(f"{box.root}/bin/{name}", 0o755)
+
+
+def renamed(text): return text.replace("zoxide", "zoxblood")
+
+
+def imports(box, ours, theirs):
+    home, a, b = f"{box.root}/old home", box.dirs[0], box.dirs[1]
+    z = f"{a}|12.5|1700000000\n{b}|3|1700000001\n\n{a}|1e1|1600000000\r\n/with|a bar|2|5\nrelative/dir|1|5\n/bad|x|5\n/bad|1|-5\nnothing\n".encode() + b"/\xff|1|5\n" + f"{home}|9|9\n/last|1|7".encode()
+    autojump = f"10.0\t{a}\n0.5\t{b}\r\n\nx\t/bad\nnothing\n1\trelative\n30\t{a}\n".encode()
+    atuin = b"\0".join([f"2024-05-06 07:08:09\t{a}".encode(), f"2024-05-06 07:08:10\t{a}".encode(), b"", f"2023-01-02 03:04:05\t{b}".encode(),
+                        f"2024-05-07 00:00:00\t{a}".encode(), b"yesterday\t/bad", b"nothing", b"2024-13-01 00:00:00\t/bad", b"2024-01-01 00:00:00\trelative", b""])
+    local = ".local/share" if sys.platform == "linux" else "Library"
+    cases = [
+        ("z", z, ".z", {}), ("z", z, "elsewhere", {"_Z_DATA": f"{home}/elsewhere"}), ("z", z, ".z", {"_Z_DATA": ""}),
+        ("fasd", z, ".fasd", {}), ("fasd", z, "f", {"_FASD_DATA": f"{home}/f"}),
+        ("zsh-z", z, ".z", {}), ("zsh-z", z, "a", {"ZSHZ_DATA": f"{home}/a", "_Z_DATA": f"{home}/b"}), ("zsh-z", z, "b", {"_Z_DATA": f"{home}/b"}),
+        ("z.lua", z, ".zlua", {}), ("z.lua", z, "l", {"_ZL_DATA": f"{home}/l"}), ("z.lua", z, ".zlua", {"_ZL_DATA": "C:\\zlua"}),
+        ("z.lua", z, ".local/share/zlua/zlua.txt", {}), ("z.lua", z, "x/zlua/zlua.txt", {"XDG_DATA_HOME": f"{home}/x"}),
+        ("autojump", autojump, f"{local}/autojump/autojump.txt", {}), ("atuin", atuin, "atuin", {}),
+        ("z", b"", ".z", {}), ("z", z, "missing", {}), ("autojump", z, "missing", {}), ("z.lua", z, "missing", {}),
+    ]
+    if sys.platform == "linux": cases.append(("autojump", autojump, "x/autojump/autojump.txt", {"XDG_DATA_HOME": f"{home}/x"}))
+    now = int(time.time())
+    for n, (source, text, where, env) in enumerate(cases):
+        for filled, args in ((False, []), (True, []), (True, ["--merge"])):
+            shutil.rmtree(home, ignore_errors=True)
+            os.makedirs(os.path.dirname(f"{home}/{where}"))
+            with open(f"{home}/{where}", "wb") as f: f.write(text)
+            fake_program(box, "atuin", f'[ "$*" = "history list --format={{time}}\t{{directory}} --print0 --tz=utc" ] && cat "{home}/atuin"')
+            box.fill(f"{now:010}\t{4:010.2f}\t{a}\n" if filled else "")
+            # The flag may stand on either side.
+            command = ["import", *args, source] if n % 2 else ["import", source, *args]
+            x = box.run(ours, *command, data="ours", HOME=home, **env)
+            y = box.run(theirs, *command, data="theirs", HOME=home, **env)
+            where_said = [[re.split(r": |, ", line)[0] for line in out[2].splitlines()] for out in (x, y)] if y[0] == 0 else [0, 0]
+            same = x[0] == y[0] and where_said[0] == where_said[1] and sorted(box.database("ours").splitlines()) == sorted(box.database("theirs").splitlines())
+            check(f"import {source} from {where}, {args}, {'filled' if filled else 'empty'}", same,
+                  f"  ours   {x}\n{box.database('ours')}\n  theirs {y}\n{box.database('theirs')}")
+    os.remove(box.root + "/bin/atuin")
+    box.fill("")
+    check("no atuin", box.run(ours, "import", "atuin", data="ours")[0] == 1 == box.run(theirs, "import", "atuin", data="theirs")[0])
+
+
+def editing(box, ours, theirs):
+    now, d = int(time.time()), box.dirs
+    text = "".join(f"{now - 10 * i:010}\t{r:010.2f}\t{p}\n" for i, (p, r) in enumerate([(d[0], 5), (d[1], 0.5), (d[2], 9), ("/gone", 2), (box.root, 3)]))
+    steps = [["reload"], ["increment", d[1]], ["decrement", d[1]], ["decrement", d[1]], ["delete", "/gone"], ["delete", "/gone"], ["increment", "/gone"],
+             ["increment", d[5]], ["increment", box.root], ["increment", "relative"], ["reload"]]
+    box.fill(text)
+    fake_program(box, "fzf", 'printf "%s\n" "$@" "$CLICOLOR$CLICOLOR_FORCE$SHELL"; cat; exit 130')
+    outs = [box.run(p, "edit", data=data) for p, data in ((ours, "ours"), (theirs, "theirs"))]
+    check("edit leaves quietly and sorts the file", outs[0] == outs[1] == (130, "", "") and box.database("ours") == box.database("theirs"), outs)
+    for step in steps:
+        a, b = box.run(ours, "edit", *step, data="ours"), box.run(theirs, "edit", *step, data="theirs")
+        check(f"edit {step}", a[:2] == b[:2] and lines(box.database("ours")) == lines(box.database("theirs")), f"  {a}\n  {b}")
+    for command in (["edit"], ["query", "-i"], ["query", "-i", "nothing"]):
+        box.fill(text)
+        for name, end in (("chosen", "0"), ("failed", "2"), ("killed", "143"), ("odd", "77")):
+            fake_program(box, "fzf", f'printf "%s\n" "$@" "$CLICOLOR$CLICOLOR_FORCE$SHELL$FZF_DEFAULT_OPTS" > "$HOME/$_ZO_DATA_DIR_NAME"; cat | tr "\\0" "\\n"; exit {end}')
+            for env in ({}, {"_ZO_FZF_OPTS": "--mine"}):
+                a = box.run(ours, *command, data="ours", _ZO_DATA_DIR_NAME="a", _ZB_STRICT="1", **env)
+                b = box.run(theirs, *command, data="theirs", _ZO_DATA_DIR_NAME="b", **env)
+                args = [open(f"{box.root}/{f}").read() for f in "ab"]
+                check(f"{command} {name} {env}", a[:2] == b[:2] and a[2] == renamed(b[2]) and args[0] == renamed(args[1]), f"  {a}\n  {b}\n{args[0]}\n{args[1]}")
+    os.remove(box.root + "/bin/fzf")
+
+
 def choosing(box, ours):
-    def fake(script):
-        with open(box.root + "/bin/fzf", "w") as f: f.write("#!/bin/sh\n" + script)
-        os.chmod(box.root + "/bin/fzf", 0o755)
+    def fake(script): fake_program(box, "fzf", script)
 
     box.run(ours, "add", box.dirs[0], data="pick")
     fake('printf "%s\\n" "$@" > "$HOME/args"; tr "\\0" "\\n"')
@@ -195,6 +263,8 @@ def main():
         if o.zoxide:
             against_zoxide(box, ours, o.zoxide, rng, o.rounds)
             scripts(box, ours, o.zoxide)
+            imports(box, ours, o.zoxide)
+            editing(box, ours, o.zoxide)
         else: print("skipped: no zoxide to compare with")
         at_once(box, ours)
         file_details(box, ours)

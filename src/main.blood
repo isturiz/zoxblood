@@ -22,6 +22,13 @@ pub enum Command {
         @cli.Command(positional: true, complete: "dirs", help: "And others") paths: Vec<str>,
         @cli.Command(short: "s", help: "How much to add to the rank, instead of 1") score: Option<f64>,
     },
+    @cli.Command(help: "Edit the database")
+    Edit { action: Action },
+    @cli.Command(help: "Import entries from another application")
+    Import {
+        @cli.Command(positional: true, help: "atuin, autojump, fasd, z, z.lua or zsh-z") from: Source,
+        @cli.Command(help: "Merge into existing database") merge: bool,
+    },
     @cli.Command(help: "Search for a directory in the database")
     Query {
         @cli.Command(positional: true, help: "Parts of the path, in order") keywords: Vec<str>,
@@ -43,6 +50,21 @@ pub enum Command {
     Remove {
         @cli.Command(positional: true, complete: "dirs", help: "The directories") paths: Vec<str>,
     },
+}
+
+/// What a key does in the screen of `edit`.
+@derive(cli.Command)
+pub enum Action {
+    @cli.Command(root: true, help: "Edit the database")
+    Show,
+    @cli.Command(hidden: true)
+    Decrement { @cli.Command(positional: true) path: str },
+    @cli.Command(hidden: true)
+    Delete { @cli.Command(positional: true) path: str },
+    @cli.Command(hidden: true)
+    Increment { @cli.Command(positional: true) path: str },
+    @cli.Command(hidden: true)
+    Reload,
 }
 
 bundle Machine = { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
@@ -83,7 +105,7 @@ priv fn run_query(s: Search, answer: Answer, scored: bool) needs { Machine, std.
     forget(store, found.stale, s.now) ?? ()
 }
 
-priv fn fail_choice() -> std.text.Pair fails { Fault } { fail Fault { message: "could not read what fzf answered" } }
+priv fn fail_choice() -> std.text.Pair fails { Fault } { fail Fault { message: "could not read selection from fzf" } }
 
 /// Where to go when no directory in the database matches.
 priv fn second_best(dirs: [Dir], s: Search, globs: [Glob]) -> Dir needs { Machine } fails { Fault } {
@@ -97,6 +119,22 @@ priv fn second_best(dirs: [Dir], s: Search, globs: [Glob]) -> Dir needs { Machin
         }
     }
     fail Fault { message: "no match found" }
+}
+
+priv fn edit(action: Action) needs { Machine, std.sys.Process } fails { Fault, Cancelled } {
+    match action {
+        .Show => {
+            sort_file()?
+            return show_editor()?
+        },
+        .Decrement { path } => adjust(path, -1.0)?,
+        .Delete { path } => forget_path(path)?,
+        .Increment { path } => adjust(path, 1.0)?,
+        .Reload => {},
+    }
+    let dirs = Store.open()?.read()?
+    dirs.reverse()
+    print(fzf_list(dirs, current_time()))?
 }
 
 priv fn run(c: Command) needs { Machine, std.sys.Process } fails { Fault, Cancelled } {
@@ -114,6 +152,8 @@ priv fn run(c: Command) needs { Machine, std.sys.Process } fails { Fault, Cancel
             }
             run_query(s, if interactive { .Choice } else if list { .List } else { .First }, score)?
         },
+        .Edit { action } => edit(action)?,
+        .Import { from, merge } => import(from, merge)?,
         .Init { shell, cmd, no_cmd, hook } => {
             print(init_script(shell, Setup {
                 cmd: if no_cmd { "" } else { cmd.clone() }, hook, echo: echoes(), resolve_symlinks: resolves_symlinks(),

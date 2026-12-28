@@ -44,7 +44,11 @@ Then add it to your shell's configuration, at the end:
 | other POSIX shells | theirs | `eval "$(zoxblood init posix --hook prompt)"` |
 
 `--cmd`, `--hook` and `--no-cmd` do what they do in zoxide, and so do its
-environment variables. There's no `edit` or `import`.
+environment variables.
+
+If you come from another tool, `zoxblood import` takes over the history of
+atuin, autojump, fasd, z, z.lua or zsh-z. `zoxblood edit` changes the scores of
+directories, or forgets them, in a screen made with fzf.
 
 ## What differs from zoxide
 
