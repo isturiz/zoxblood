@@ -41,10 +41,14 @@ priv fn is_dir(path: str) -> bool needs { std.sys.Fs } {
 
 /// Whether the file can't hold `path`, or the user doesn't want it.
 priv fn is_excluded(path: str, globs: [Glob]) -> bool {
-    path.contains("\n") || path.contains("\r") || globs.any({ g => g.matches(path) })
+    for g in globs { if g.matches(path) { return true } }
+    path.contains("\n") || path.contains("\r")
 }
 
-priv fn place_of(dirs: [Dir], path: str) -> Option<u64> { dirs.find_index({ d => d.path == path }) }
+priv fn place_of(dirs: [Dir], path: str) -> Option<u64> {
+    for i in 0..dirs.len() { if dirs[i].path == path { return .Some(i) } }
+    .None
+}
 
 /// Fills the place of directory `i` with the last one, as zoxide does.
 priv fn drop_dir(mut dirs: Vec<Dir>, i: u64) {
@@ -76,12 +80,18 @@ pub fn add(paths: [str], score: Option<f64>) needs { std.sys.Env, std.sys.Fs, st
     let store = Store.open()?
     let lock = store.lock()?
     defer std.sys.Fs.Lock.release(move lock)
-    let dirs = store.read()?
-    let changed = false
+    let text = store.read()?
+    let dirs = store.dirs_in(text)?
+    let visited: Vec<str> = []
     for typed in paths {
         let path = if resolves_symlinks() {
             real_path(typed)?
         } else { absolute(typed)? }
+        if !is_excluded(path, globs) && !is_dir(path) { fail Fault { message: "not a directory: $path" } }
+        visited.push(path)
+    }
+    let changed = false
+    for path in visited {
         let known = place_of(dirs, path)
         if is_excluded(path, globs) {
             if known is .Some(i) {
@@ -90,7 +100,6 @@ pub fn add(paths: [str], score: Option<f64>) needs { std.sys.Env, std.sys.Fs, st
             }
             continue
         }
-        if !is_dir(path) { fail Fault { message: "not a directory: $path" } }
         if known is .Some(i) {
             dirs[i].rank = std.f64.max(dirs[i].rank + by, 0.0)
             dirs[i].last_accessed = now
@@ -109,7 +118,8 @@ pub fn remove(paths: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.
     let store = Store.open()?
     let lock = store.lock()?
     defer std.sys.Fs.Lock.release(move lock)
-    let dirs = store.read()?
+    let text = store.read()?
+    let dirs = store.dirs_in(text)?
     for typed in paths {
         let known = place_of(dirs, typed)
         if known is .None { known = place_of(dirs, absolute(typed)?) }
@@ -125,7 +135,8 @@ pub fn adjust(path: str, by: f64) needs { std.sys.Env, std.sys.Fs, std.sys.Clock
     let store = Store.open()?
     let lock = store.lock()?
     defer std.sys.Fs.Lock.release(move lock)
-    let dirs = store.read()?
+    let text = store.read()?
+    let dirs = store.dirs_in(text)?
     let known = place_of(dirs, path)
     if is_excluded(path, globs) {
         let .Some(i) = known else { return }
@@ -135,7 +146,7 @@ pub fn adjust(path: str, by: f64) needs { std.sys.Env, std.sys.Fs, std.sys.Clock
         if known is .Some(i) {
             dirs[i].rank = std.f64.max(dirs[i].rank + by, 0.0)
         } else {
-            dirs.push(Dir { path: path.clone(), rank: std.f64.max(by, 0.0), last_accessed: current_time() })
+            dirs.push(Dir { path, rank: std.f64.max(by, 0.0), last_accessed: current_time() })
         }
     }
     store.write(dirs)?
@@ -146,7 +157,8 @@ pub fn forget_path(path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, st
     let store = Store.open()?
     let lock = store.lock()?
     defer std.sys.Fs.Lock.release(move lock)
-    let dirs = store.read()?
+    let text = store.read()?
+    let dirs = store.dirs_in(text)?
     if place_of(dirs, path) is .Some(i) {
         drop_dir(mut dirs, i)
         store.write(dirs)?
@@ -160,7 +172,8 @@ pub fn sort_file() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio
     let store = Store.open()?
     let lock = store.lock()?
     defer std.sys.Fs.Lock.release(move lock)
-    let dirs = store.read()?
+    let text = store.read()?
+    let dirs = store.dirs_in(text)?
     dirs.sort_by({ a, b => if a.score(now) < b.score(now) { .Less } else if a.score(now) > b.score(now) { .Greater } else { .Equal } })
     store.write(dirs)?
 }

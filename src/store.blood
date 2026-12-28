@@ -4,6 +4,9 @@ namespace zoxblood
 /// How long to wait for another zoxblood that's saving.
 priv const PATIENCE: std.time.Duration = std.time.Duration { ns: 5_000_000_000 }
 
+/// How much text to gather before it's written.
+const CHUNK: u64 = 64 * 1024
+
 pub struct Store {
     priv path: str
 }
@@ -26,8 +29,10 @@ priv fn Store.convert(s: Store, old: str) needs { std.sys.Env, std.sys.Fs, std.s
     if std.sys.Fs.exists(s.path) ?? true { return }
     let .Some(bytes) = contents(old)? else { return }
     std.sys.Stdio.eprintln("zoxblood: migrating database to the new format\n  from: $old\n  to:   ${s.path}")
-    let dirs = try { read_old_dirs(bytes)? } catch { e => fail unparsable(old, e) }
-    dirs.retain { d => !is_excluded(d.path, globs) }
+    let entries = try { read_old_dirs(bytes)? } catch { e => fail unparsable(old, e) }
+    entries.retain { e => !is_excluded(e.path, globs) }
+    let dirs: Vec<Dir> = []
+    for i in 0..entries.len() { dirs.push(entries[i].dir()) }
     s.write(dirs)?
     try { std.sys.Fs.remove(old)? } catch {
         e => std.sys.Stdio.eprintln("zoxblood: could not remove legacy database: $old: ${system_reason(e.kind)}"),
@@ -45,10 +50,18 @@ pub fn Store.lock(s: Store) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock
     }
 }
 
-/// Every directory in the database. No file is no directories.
-pub fn Store.read(s: Store) -> Vec<Dir> needs { std.sys.Fs } fails { Fault } {
-    if contents(s.path)? is .Some(bytes) { return try { read_dirs(bytes)? } catch { e => fail unparsable(s.path, e) } }
-    []
+/// What the file says, for `dirs_in`. No file is no directories.
+pub fn Store.read(s: Store) -> str needs { std.sys.Fs } fails { Fault } {
+    let .Some(bytes) = contents(s.path)? else { return "" }
+    try { std.bytes.Bytes.from_vec(move bytes).into_str()? } catch {
+        // The bytes are gone, and which lines are wrong takes another look.
+        std.Malformed { .. } => fail unparsable(s.path, not_text(contents(s.path)? ?? [])),
+    }
+}
+
+/// Every directory in `text`, which must be there for as long as they are.
+pub fn Store.dirs_in(s: Store, text: str) -> Vec<Dir> from { text } fails { Fault } {
+    try { read_dirs(text)? } catch { e => fail unparsable(s.path, e) }
 }
 
 priv fn contents(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Fault } {
@@ -69,7 +82,14 @@ pub fn Store.write(s: Store, dirs: [Dir]) needs { std.sys.Fs, std.sys.Clock } fa
     try {
         let (temp, fd) = std.sys.AtomicFile.create(s.path, if bits == 0 { 0o644 } else { bits })?.into_parts()
         let problem: Option<std.sys.IoError> = try {
-            std.sys.Fs.write_all(fd, write_dirs(dirs))?
+            let lines = ""
+            for d in dirs {
+                d.push_line(mut lines)
+                if lines.len() < CHUNK { continue }
+                std.sys.Fs.write_all(fd, lines)?
+                lines.clear()
+            }
+            std.sys.Fs.write_all(fd, lines)?
             std.sys.Fs.sync(fd, .Ordered)?
             .None
         } catch { e => .Some(e) }

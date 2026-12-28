@@ -84,7 +84,8 @@ priv enum Answer { First, List, Choice }
 priv fn run_query(s: Search, answer: Answer, scored: bool) needs { Machine, std.sys.Process } fails { Fault, Cancelled } {
     let globs = excluded_dirs()?
     let store = Store.open()?
-    let dirs = store.read()?
+    let text = store.read()?
+    let dirs = store.dirs_in(text)?
     let found = find(dirs, s, globs, if answer is .First { 1 } else { std.u64.MAX })
     if answer is .Choice {
         if found.dirs.is_empty() && !s.strict { found = guess(dirs, s, globs, std.u64.MAX) }
@@ -92,14 +93,19 @@ priv fn run_query(s: Search, answer: Answer, scored: bool) needs { Machine, std.
         print(if scored { line } else { (line.split_once("\t") ?? fail_choice()?).after })?
     } else if answer is .List {
         let out = ""
-        for d in found.dirs { out.push(show(d, scored, s.now)) }
+        for d in found.dirs {
+            out.push(show(d, scored, s.now))
+            if out.len() < CHUNK { continue }
+            print(out)?
+            out.clear()
+        }
         print(out)?
     } else if !found.dirs.is_empty() {
         print(show(found.dirs[0], scored, s.now))?
     } else if found.here {
         fail Fault { message: "you are already in the only match" }
     } else {
-        print(show(second_best(dirs, s, globs)?, scored, s.now))?
+        print(show(second_best(dirs, s, globs)?.dir(), scored, s.now))?
     }
     // The user came for a directory, so a problem with old entries isn't theirs.
     forget(store, found.stale, s.now) ?? ()
@@ -108,14 +114,14 @@ priv fn run_query(s: Search, answer: Answer, scored: bool) needs { Machine, std.
 priv fn fail_choice() -> std.text.Pair fails { Fault } { fail Fault { message: "could not read selection from fzf" } }
 
 /// Where to go when no directory in the database matches.
-priv fn second_best(dirs: [Dir], s: Search, globs: [Glob]) -> Dir needs { Machine } fails { Fault } {
+priv fn second_best(dirs: [Dir], s: Search, globs: [Glob]) -> Entry needs { Machine } fails { Fault } {
     if !s.strict {
         let from = s.base_dir ?? here()?
-        if below(from, s.keywords) is .Some(path) { return Dir { path: path.clone(), rank: 0.0, last_accessed: s.now } }
+        if below(from, s.keywords) is .Some(path) { return Entry { path: path.clone(), rank: 0.0, last_accessed: s.now } }
         let close = guess(dirs, s, globs, 1)
         if !close.dirs.is_empty() {
             std.sys.Stdio.eprintln("zoxblood: no match found, guessing ${close.dirs[0].path}")
-            return close.dirs[0].clone()
+            return Entry { path: close.dirs[0].path.to_owned(), rank: close.dirs[0].rank, last_accessed: close.dirs[0].last_accessed }
         }
     }
     fail Fault { message: "no match found" }
@@ -132,7 +138,9 @@ priv fn edit(action: Action) needs { Machine, std.sys.Process } fails { Fault, C
         .Increment { path } => adjust(path, 1.0)?,
         .Reload => {},
     }
-    let dirs = Store.open()?.read()?
+    let store = Store.open()?
+    let text = store.read()?
+    let dirs = store.dirs_in(text)?
     dirs.reverse()
     print(fzf_list(dirs, current_time()))?
 }

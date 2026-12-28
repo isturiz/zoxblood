@@ -29,7 +29,7 @@ pub struct Found {
     /// The excluded directory would have been one of them.
     pub here: bool,
     /// Entries nobody needs any more.
-    pub stale: Vec<str>,
+    pub stale: Vec<view str>,
 }
 
 priv fn better(a: Candidate, b: Candidate) -> Ordering {
@@ -40,7 +40,7 @@ priv fn better(a: Candidate, b: Candidate) -> Ordering {
 }
 
 /// The first `limit` directories that match.
-pub fn find(dirs: [Dir], s: Search, globs: [Glob], limit: u64) -> Found needs { std.sys.Fs, std.sys.Env } {
+pub fn find(dirs: [Dir], s: Search, globs: [Glob], limit: u64) -> Found from { dirs } needs { std.sys.Fs, std.sys.Env } {
     let candidates: Vec<Candidate> = []
     for i in 0..dirs.len() {
         let path: view str = dirs[i].path
@@ -52,7 +52,7 @@ pub fn find(dirs: [Dir], s: Search, globs: [Glob], limit: u64) -> Found needs { 
 }
 
 /// The first `limit` directories that are close to what was typed.
-pub fn guess(dirs: [Dir], s: Search, globs: [Glob], limit: u64) -> Found needs { std.sys.Fs, std.sys.Env } {
+pub fn guess(dirs: [Dir], s: Search, globs: [Glob], limit: u64) -> Found from { dirs } needs { std.sys.Fs, std.sys.Env } {
     let candidates: Vec<(u64, Candidate)> = []
     for i in 0..dirs.len() {
         let path: view str = dirs[i].path
@@ -64,7 +64,7 @@ pub fn guess(dirs: [Dir], s: Search, globs: [Glob], limit: u64) -> Found needs {
     collect(dirs, [c.1 for c in candidates], s, globs, limit)
 }
 
-priv fn collect(dirs: [Dir], candidates: [Candidate], s: Search, globs: [Glob], limit: u64) -> Found needs { std.sys.Fs, std.sys.Env } {
+priv fn collect(dirs: [Dir], candidates: [Candidate], s: Search, globs: [Glob], limit: u64) -> Found from { dirs } needs { std.sys.Fs, std.sys.Env } {
     let found = Found { dirs: [], here: false, stale: [] }
     let forget_before = if s.now > 3 * MONTH { s.now - 3 * MONTH } else { 0 }
     let resolved = resolves_symlinks()
@@ -72,18 +72,18 @@ priv fn collect(dirs: [Dir], candidates: [Candidate], s: Search, globs: [Glob], 
         if found.dirs.len() == limit { break }
         let d = dirs[c.place]
         if is_excluded(d.path, globs) {
-            found.stale.push(d.path.clone())
+            found.stale.push(d.path)
             continue
         }
         if !s.all && !still_there(d.path, resolved) {
-            if d.last_accessed < forget_before { found.stale.push(d.path.clone()) }
+            if d.last_accessed < forget_before { found.stale.push(d.path) }
             continue
         }
         if s.exclude is .Some(here) && here == d.path {
             found.here = true
             continue
         }
-        found.dirs.push(d.clone())
+        found.dirs.push(d)
     }
     found
 }
@@ -123,11 +123,12 @@ pub fn below(from: str, k: Keywords) -> Option<str> needs { std.sys.Fs } {
 }
 
 /// Drops entries that a search found to be stale.
-pub fn forget(store: Store, stale: [str], now: u64) needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+pub fn forget(store: Store, stale: [view str], now: u64) needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
     if stale.is_empty() { return }
     let lock = store.lock()?
     defer std.sys.Fs.Lock.release(move lock)
-    let dirs = store.read()?
+    let text = store.read()?
+    let dirs = store.dirs_in(text)?
     for path in stale {
         // Someone may have been there in the meantime.
         if place_of(dirs, path) is .Some(i) && dirs[i].last_accessed < now { drop_dir(mut dirs, i) }

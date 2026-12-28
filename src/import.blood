@@ -15,12 +15,12 @@ pub enum Source {
 
 /// What an import found, and what it couldn't use, as the user will read it.
 pub struct Imported {
-    pub dirs: Vec<Dir>,
+    pub dirs: Vec<Entry>,
     pub problems: Vec<str>,
 }
 
 /// Takes `d` if its path is from the root. Others could be anywhere.
-priv fn take(mut found: Imported, move d: Dir) {
+priv fn take(mut found: Imported, move d: Entry) {
     if is_full(d.path) {
         found.dirs.push(d)
     } else {
@@ -34,7 +34,8 @@ pub fn import(source: Source, merge: bool) needs { std.sys.Env, std.sys.Fs, std.
     let store = Store.open()?
     let lock = store.lock()?
     defer std.sys.Fs.Lock.release(move lock)
-    let dirs = store.read()?
+    let text = store.read()?
+    let dirs = store.dirs_in(text)?
     if !merge && !dirs.is_empty() { fail Fault { message: "current database is not empty, specify --merge to continue anyway" } }
 
     let found = match source {
@@ -46,11 +47,10 @@ pub fn import(source: Source, merge: bool) needs { std.sys.Env, std.sys.Fs, std.
         .ZshZ => read_file(if set_path("ZSHZ_DATA")? is .Some(path) { path } else { from_home("_Z_DATA", ".z")? }, .Z)?,
     }
     for problem in found.problems { std.sys.Stdio.eprintln(problem) }
-    let before = dirs.len()
-    for d in found.dirs {
-        if !is_excluded(d.path, globs) { dirs.push(d.clone()) }
-    }
-    if dirs.len() == before { return }
+    let entries = found.dirs
+    entries.retain { e => !is_excluded(e.path, globs) }
+    if entries.is_empty() { return }
+    for i in 0..entries.len() { dirs.push(entries[i].dir()) }
     let merged = merge_dirs(dirs)
     shrink(mut merged, max_age()?)
     store.write(merged)?
@@ -60,13 +60,14 @@ pub fn import(source: Source, merge: bool) needs { std.sys.Env, std.sys.Fs, std.
 priv fn merge_dirs(dirs: [Dir]) -> Vec<Dir> {
     let out: Vec<Dir> = []
     let places: Map<str, u64> = Map.new()
-    for d in dirs {
-        if places.lookup(d.path) is .Some(i) {
-            out[i].rank += d.rank
-            out[i].last_accessed = std.num.max(out[i].last_accessed, d.last_accessed)
+    for i in 0..dirs.len() {
+        let d = dirs[i]
+        if places.lookup(d.path) is .Some(at) {
+            out[at].rank += d.rank
+            out[at].last_accessed = std.num.max(out[at].last_accessed, d.last_accessed)
         } else {
-            places.insert(d.path.clone(), out.len())
-            out.push(d.clone())
+            places.insert_str_view(d.path, out.len())
+            out.push(d)
         }
     }
     out
@@ -134,24 +135,24 @@ priv fn read_file(path: str, layout: Layout) -> Imported needs { std.sys.Fs } fa
 }
 
 /// `path|rank|time`, which z, fasd, z.lua and zsh-z share. The path may have a `|` too.
-priv fn read_z_line(line: str) -> Dir fails { Fault } {
+priv fn read_z_line(line: str) -> Entry fails { Fault } {
     try {
         let a = line.rsplit_once("|")?
         let b = a.before.rsplit_once("|")?
-        Dir { path: b.before.clone(), rank: std.num.parse_f64(b.after)?, last_accessed: parse_whole(a.after, std.u64.MAX)? }
+        Entry { path: b.before.clone(), rank: std.num.parse_f64(b.after)?, last_accessed: parse_whole(a.after, std.u64.MAX)? }
     } catch {
         std.Malformed { .. } | NotFound { .. } | Fault { .. } => fail Fault { message: "invalid entry: $line" },
     }
 }
 
 /// `rank`, a tab and `path`.
-priv fn read_autojump_line(line: str) -> Dir fails { Fault } {
+priv fn read_autojump_line(line: str) -> Entry fails { Fault } {
     let parts = try { line.split_once("\t")? } catch { NotFound { .. } => fail Fault { message: "invalid entry: $line" } }
     let rank = try { std.num.parse_f64(parts.before)? } catch {
         std.Malformed { .. } => fail Fault { message: "invalid rank: ${parts.before}: invalid float literal" },
     }
     // autojump's ranks grow without end, so they're squeezed between 0 and 1.
-    Dir { path: parts.after.clone(), rank: 1.0 / (1.0 + std.f64.exp(-rank)), last_accessed: 0 }
+    Entry { path: parts.after.clone(), rank: 1.0 / (1.0 + std.f64.exp(-rank)), last_accessed: 0 }
 }
 
 priv fn atuin_history() -> Vec<u8> needs { std.sys.Process } fails { Fault } {
@@ -194,7 +195,7 @@ priv fn read_atuin(bytes: [u8]) -> Imported {
     found
 }
 
-priv fn read_atuin_entry(entry: str) -> Dir fails { Fault } {
+priv fn read_atuin_entry(entry: str) -> Entry fails { Fault } {
     let parts = try { entry.split_once("\t")? } catch { NotFound { .. } => fail Fault { message: "invalid entry: $entry" } }
     let ns = try {
         if parts.before.len() != 19 || parts.before.byte(10) != ' ' { fail std.Malformed { at: 0 } }
@@ -202,5 +203,5 @@ priv fn read_atuin_entry(entry: str) -> Dir fails { Fault } {
     } catch {
         std.Malformed { .. } => fail Fault { message: "invalid timestamp: ${std.text.fmt_quoted(parts.before)}" },
     }
-    Dir { path: parts.after.clone(), rank: 1.0, last_accessed: if ns < 0 { 0 } else { ns.to_u64() / 1_000_000_000 } }
+    Entry { path: parts.after.clone(), rank: 1.0, last_accessed: if ns < 0 { 0 } else { ns.to_u64() / 1_000_000_000 } }
 }

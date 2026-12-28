@@ -9,18 +9,24 @@ priv fn problem(text: str) -> str {
     }
 }
 
+priv fn lines(dirs: [Dir]) -> str {
+    let out = ""
+    for d in dirs { d.push_line(mut out) }
+    out
+}
+
 test "a file comes back as it was" {
     let text = "0946684800\t0000002.00\t/foo/bar\n1798449600\t0000012.35\t/with space/żółw\n"
     let dirs = read_dirs(text)?
     assert dirs.len() == 2
-    assert dirs[0] == Dir { path: "/foo/bar", rank: 2.0, last_accessed: 946684800 }
-    assert write_dirs(dirs) == text
+    assert dirs[0].path == "/foo/bar" && dirs[0].rank == 2.0 && dirs[0].last_accessed == 946684800
+    assert lines(dirs) == text
 }
 
 test "blank lines, a byte order mark and other line endings are fine" {
     let dirs = read_dirs("\u{FEFF}  1 2.5   /a b \r\n\n \t\n5\t1\t/c")?
     assert dirs.len() == 2
-    assert dirs[0] == Dir { path: "/a b ", rank: 2.5, last_accessed: 1 }
+    assert dirs[0].path == "/a b " && dirs[0].rank == 2.5 && dirs[0].last_accessed == 1
     assert dirs[1].path == "/c"
 }
 
@@ -34,7 +40,7 @@ test "a bad line says where and why" {
 }
 
 test "a rank stays within what the file can hold" {
-    let line = write_dirs([Dir { path: "/a", rank: 1e12, last_accessed: 1 }, Dir { path: "/b", rank: 0.0, last_accessed: 1 }])
+    let line = lines([Dir { path: "/a", rank: 1e12, last_accessed: 1 }, Dir { path: "/b", rank: 0.0, last_accessed: 1 }])
     assert line == "0000000001\t9999999.99\t/a\n0000000001\t0000000.01\t/b\n"
 }
 

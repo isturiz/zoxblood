@@ -14,14 +14,24 @@ priv const MAX_RANK: f64 = 9999999.99
 priv const LAYOUT: str = "expected: <timestamp> <rank> <path>"
 priv const MAX_SHOWN: u64 = 8
 
-@derive(Eq, Show)
+/// Its path is a part of the text it was read from, so reading thousands copies nothing.
+@derive(Copy)
 pub struct Dir {
-    pub path: str,
+    pub path: view str,
     /// Grows with every visit.
     pub rank: f64,
     /// Seconds since 1970.
     pub last_accessed: u64,
 }
+
+/// A directory that doesn't come from the file, and has its path to itself.
+pub struct Entry {
+    pub path: str,
+    pub rank: f64,
+    pub last_accessed: u64,
+}
+
+pub fn Entry.dir(e: Entry) -> Dir { Dir { path: e.path, rank: e.rank, last_accessed: e.last_accessed } }
 
 /// The rank, weighted by how long ago the last visit was.
 pub fn Dir.score(d: Dir, now: u64) -> f64 {
@@ -41,52 +51,77 @@ pub fn show_score(score: f64) -> str {
     out
 }
 
-/// Writes directories as zoxide does: when, rank and path, one line each.
-pub fn write_dirs(dirs: [Dir]) -> str {
-    let out = ""
-    for d in dirs {
-        // zoxide can't read `NaN` back.
-        let rank = if d.rank.is_nan() { MIN_RANK } else { std.f64.clamp(d.rank, MIN_RANK, MAX_RANK) }
-        let digits = ""
-        digits.push_f64_ties_even(rank, 2)
-        out.push_u64_pad_start(d.last_accessed, COLUMN, std.text.Char('0'))
-        out.push("\t")
-        out.push_pad_start(digits, COLUMN, std.text.Char('0'))
-        out.push("\t")
-        out.push(d.path)
-        out.push("\n")
-    }
-    out
+/// Writes a directory as zoxide does: when, rank and path in a line.
+pub fn Dir.push_line(d: Dir, mut out: str) {
+    // zoxide can't read `NaN` back.
+    let rank = if d.rank.is_nan() { MIN_RANK } else { std.f64.clamp(d.rank, MIN_RANK, MAX_RANK) }
+    let digits = ""
+    digits.push_f64_ties_even(rank, 2)
+    out.push_u64_pad_start(d.last_accessed, COLUMN, std.text.Char('0'))
+    out.push("\t")
+    out.push_pad_start(digits, COLUMN, std.text.Char('0'))
+    out.push("\t")
+    out.push(d.path)
+    out.push("\n")
 }
 
-/// Reads what `write_dirs` or zoxide wrote. One bad line refuses the file, so that saving it
+/// Where the first line starts: after the byte order mark, if there's one.
+priv fn first_line(bytes: [u8]) -> u64 { if bytes.starts_with(b"\xEF\xBB\xBF") { 3 } else { 0 } }
+
+/// Reads what `push_line` or zoxide wrote. One bad line refuses the file, so that saving it
 /// again can't lose anything.
-pub fn read_dirs(bytes: [u8]) -> Vec<Dir> fails { Fault } {
-    let from: u64 = if bytes.starts_with(b"\xEF\xBB\xBF") { 3 } else { 0 }
-    let dirs: Vec<Dir> = Vec.with_capacity(bytes.len() / 64 + 1)
+pub fn read_dirs(text: str) -> Vec<Dir> fails { Fault } {
+    let from = first_line(text)
+    let dirs: Vec<Dir> = Vec.with_capacity(text.len() / 64 + 1)
+    let problems: Vec<str> = []
+    let number: u64 = 0
+    while from <= text.len() {
+        number += 1
+        let end = std.text.find_byte_in(text, from, text.len(), '\n')
+        try {
+            if read_line(text[from..end])? is .Some(d) { dirs.push(d) }
+        } catch {
+            Fault { message, .. } => problems.push("line $number: $message"),
+        }
+        from = end + 1
+    }
+    if !problems.is_empty() { fail many(problems) }
+    dirs
+}
+
+/// What's wrong with a file that isn't all UTF-8.
+pub fn not_text(bytes: [u8]) -> Fault {
+    let from = first_line(bytes)
     let problems: Vec<str> = []
     let number: u64 = 0
     while from <= bytes.len() {
         number += 1
         let end = std.bytes.find_byte(bytes, from, bytes.len(), '\n')
         try {
-            if read_line(bytes[from..end])? is .Some(d) { dirs.push(d) }
+            let line = std.text.from_utf8_slice(bytes[from..end])?
+            let _ = read_line(line)?
         } catch {
+            std.Malformed { .. } => problems.push("line $number: invalid UTF-8"),
             Fault { message, .. } => problems.push("line $number: $message"),
         }
         from = end + 1
     }
-    if problems.is_empty() { return dirs }
+    many(problems)
+}
+
+/// The first of `problems`, and how many more there are.
+priv fn many(move problems: Vec<str>) -> Fault {
     let total = problems.len()
     if total > MAX_SHOWN {
         problems.truncate(MAX_SHOWN)
         problems.push("... and ${total - MAX_SHOWN} more")
     }
-    fail Fault { message: std.text.join(problems, "\n") }
+    Fault { message: std.text.join(problems, "\n") }
 }
 
 /// One line, or `.None` if it's blank.
-priv fn read_line(line: [u8]) -> Option<Dir> fails { Fault } {
+priv fn read_line(text: str) -> Option<Dir> fails { Fault } {
+    let line: [u8] = text
     let len = if line.ends_with(b"\r") { line.len() - 1 } else { line.len() }
     let time_at = skip_blanks(line, 0, len)
     if time_at == len { return .None }
@@ -94,9 +129,6 @@ priv fn read_line(line: [u8]) -> Option<Dir> fails { Fault } {
     let rank_at = skip_blanks(line, time_end, len)
     let rank_end = find_blank(line, rank_at, len)
     let path_at = skip_blanks(line, rank_end, len)
-    let text = try { std.text.from_utf8_slice(line[0..len])? } catch {
-        std.Malformed { .. } => fail Fault { message: "invalid UTF-8" },
-    }
     if path_at == len { fail Fault { message: LAYOUT } }
     let time = text[time_at..time_end].clone()
     let last_accessed = try { parse_whole(time, std.u64.MAX)? } catch {
@@ -107,7 +139,7 @@ priv fn read_line(line: [u8]) -> Option<Dir> fails { Fault } {
         std.Malformed { .. } => fail Fault { message: "could not parse rank: $shown: invalid float literal" },
     }
     if rank.is_nan() { fail Fault { message: "could not parse rank: NaN" } }
-    .Some(Dir { path: text[path_at..len].clone(), rank: std.f64.clamp(rank, MIN_RANK, MAX_RANK), last_accessed })
+    .Some(Dir { path: text[path_at..len], rank: std.f64.clamp(rank, MIN_RANK, MAX_RANK), last_accessed })
 }
 
 priv fn is_blank(b: u8) -> bool { b == ' ' || (b >= '\t' && b <= '\r') }
@@ -125,10 +157,10 @@ priv fn find_blank(line: [u8], from: u64, end: u64) -> u64 {
 }
 
 /// Reads the binary file of zoxide before 0.11: a version, a count, and the directories.
-pub fn read_old_dirs(bytes: [u8]) -> Vec<Dir> fails { Fault } {
+pub fn read_old_dirs(bytes: [u8]) -> Vec<Entry> fails { Fault } {
     if bytes.len() < 12 || std.bytes.load_u32_le(bytes, 0) != 3 { fail Fault { message: "corrupted data" } }
     let count = std.bytes.load_u64_le(bytes, 4)
-    let dirs: Vec<Dir> = []
+    let dirs: Vec<Entry> = []
     let at: u64 = 12
     for _ in 0..count {
         if bytes.len() - at < 8 { fail Fault { message: "corrupted data" } }
@@ -139,7 +171,7 @@ pub fn read_old_dirs(bytes: [u8]) -> Vec<Dir> fails { Fault } {
             std.Malformed { .. } => fail Fault { message: "corrupted data" },
         }
         at += len
-        dirs.push(Dir { path, rank: std.f64.from_bits(std.bytes.load_u64_le(bytes, at)), last_accessed: std.bytes.load_u64_le(bytes, at + 8) })
+        dirs.push(Entry { path, rank: std.f64.from_bits(std.bytes.load_u64_le(bytes, at)), last_accessed: std.bytes.load_u64_le(bytes, at + 8) })
         at += 16
     }
     if at != bytes.len() { fail Fault { message: "corrupted data" } }
