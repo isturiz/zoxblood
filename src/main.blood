@@ -24,16 +24,27 @@ pub enum Command {
     Query {
         @cli.Command(positional: true, help: "Parts of the path, in order") keywords: Vec<str>,
         @cli.Command(short: "a", help: "Show unavailable directories") all: bool,
+        @cli.Command(short: "i", conflicts: "list", help: "Use interactive selection") interactive: bool,
         @cli.Command(short: "l", help: "List all matching directories") list: bool,
         @cli.Command(short: "s", help: "Print score with results") score: bool,
         @cli.Command(value_name: "path", complete: "dirs", help: "Exclude the current directory") exclude: Option<str>,
         @cli.Command(value_name: "path", complete: "dirs", help: "Only search within this directory") base_dir: Option<str>,
+    },
+    @cli.Command(help: "Generate shell configuration")
+    Init {
+        @cli.Command(positional: true, help: "The shell") shell: Shell,
+        @cli.Command(default: "z", last_wins: true, value_name: "cmd", help: "Changes the prefix of the z and zi commands") cmd: str,
+        @cli.Command(help: "Prevents zoxblood from defining the z and zi commands") no_cmd: bool,
+        @cli.Command(default: "pwd", last_wins: true, value_name: "when", help: "Changes how often zoxblood increments a directory's score") hook: Hook,
     },
     @cli.Command(help: "Remove a directory from the database")
     Remove {
         @cli.Command(positional: true, complete: "dirs", help: "The directories") paths: Vec<str>,
     },
 }
+
+@derive(cli.Value, Copy)
+pub enum Shell { Fish }
 
 bundle Machine = { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
 
@@ -46,12 +57,18 @@ priv fn show(d: Dir, scored: bool, now: u64) -> str {
     if scored { "${show_score(d.score(now))} ${d.path}\n" } else { "${d.path}\n" }
 }
 
-priv fn run_query(s: Search, list: bool, scored: bool) needs { Machine } fails { Fault } {
+priv enum Answer { First, List, Choice }
+
+priv fn run_query(s: Search, answer: Answer, scored: bool) needs { Machine, std.sys.Process } fails { Fault, Cancelled } {
     let globs = excluded_dirs()?
     let store = Store.open()?
     let dirs = store.read()?
-    let found = find(dirs, s, globs, if list { std.u64.MAX } else { 1 })
-    if list {
+    let found = find(dirs, s, globs, if answer is .First { 1 } else { std.u64.MAX })
+    if answer is .Choice {
+        if found.dirs.is_empty() && !s.strict { found = guess(dirs, s, globs, std.u64.MAX) }
+        let line = choose(found.dirs, s.now)?
+        print(if scored { line } else { (line.split_once("\t") ?? fail_choice()?).after })?
+    } else if answer is .List {
         let out = ""
         for d in found.dirs { out.push(show(d, scored, s.now)) }
         print(out)?
@@ -65,6 +82,8 @@ priv fn run_query(s: Search, list: bool, scored: bool) needs { Machine } fails {
     // The user came for a directory, so a problem with old entries isn't theirs.
     forget(store, found.stale, s.now) ?? ()
 }
+
+priv fn fail_choice() -> std.text.Pair fails { Fault } { fail Fault { message: "could not read what fzf answered" } }
 
 /// Where to go when no directory in the database matches.
 priv fn second_best(dirs: [Dir], s: Search, globs: [Glob]) -> Dir needs { Machine } fails { Fault } {
@@ -80,19 +99,24 @@ priv fn second_best(dirs: [Dir], s: Search, globs: [Glob]) -> Dir needs { Machin
     fail Fault { message: "no match found" }
 }
 
-priv fn run(c: Command) needs { Machine } fails { Fault } {
+priv fn run(c: Command) needs { Machine, std.sys.Process } fails { Fault, Cancelled } {
     match c {
         .Add { paths, score } => {
             if paths.is_empty() { fail Fault { message: "add needs a directory" } }
             add(paths, score)?
         },
-        .Query { keywords, all, list, score, exclude, base_dir } => {
+        .Query { keywords, all, interactive, list, score, exclude, base_dir } => {
             let base: Option<str> = if base_dir is .Some(dir) { .Some(absolute(dir)?) } else { .None }
             let s = Search {
                 keywords: Keywords.new(keywords), all, exclude: exclude.clone(), base_dir: base,
                 strict: is_strict(), now: current_time(),
             }
-            run_query(s, list, score)?
+            run_query(s, if interactive { .Choice } else if list { .List } else { .First }, score)?
+        },
+        .Init { shell: .Fish, cmd, no_cmd, hook } => {
+            print(fish_script(Setup {
+                cmd: if no_cmd { "" } else { cmd.clone() }, hook, echo: echoes(), resolve_symlinks: resolves_symlinks(),
+            }))?
         },
         .Remove { paths } => remove(paths)?,
     }
@@ -108,6 +132,7 @@ pub fn main() -> u8 needs { Machine, std.sys.Process } {
             std.sys.Stdio.eprintln("zoxblood: $message")
             1
         },
+        Cancelled {} => 130,
         u => cli.report(u),
     }
 }
