@@ -44,12 +44,18 @@ pub fn Keywords.names(k: Keywords, path: str) -> bool {
     word.byte(0) == '/' || (at > 0 && text.byte(at - 1) == '/')
 }
 
+/// The keywords as names of components.
+pub fn Keywords.parts(k: Keywords) -> Vec<str> {
+    let words: Vec<str> = []
+    for word in k.words { words.append_move(parts(word)) }
+    words
+}
+
 /// How far `path` is from the keywords if they were mistyped or shortened. Lower is closer.
 /// `.None` if it's not worth a guess.
 pub fn Keywords.distance(k: Keywords, path: str) -> Option<u64> {
     let names = parts(fold(path))
-    let words: Vec<str> = []
-    for word in k.words { words.append_move(parts(word)) }
+    let words = k.parts()
     if words.is_empty() { return .None }
     let total: u64 = 0
     let left = names.len()

@@ -1,0 +1,47 @@
+/// What the environment says. The variables are zoxide's.
+namespace zoxblood
+
+/// A variable, which must be text if it's set.
+priv fn setting(name: str) -> Option<str> needs { std.sys.Env } fails { Fault } {
+    try { std.sys.Env.var_strict(name)? } catch {
+        std.Malformed { .. } => fail Fault { message: "invalid unicode in $name" },
+    }
+}
+
+priv fn is_on(name: str) -> bool needs { std.sys.Env } { std.sys.Env.var(name) == .Some("1") }
+
+/// Where the database is.
+pub fn data_dir() -> str needs { std.sys.Env } fails { Fault } {
+    if setting("_ZO_DATA_DIR")? is .Some(dir) {
+        if !std.path.is_abs(dir) { fail Fault { message: "_ZO_DATA_DIR must be an absolute path" } }
+        return dir.clone()
+    }
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(base) && std.path.is_abs(base) { return std.path.join(base, "zoxide") }
+    let .Some(home) = std.sys.home_dir() else {
+        fail Fault { message: "could not find the data directory, please set _ZO_DATA_DIR" }
+    }
+    std.path.join(home, ".local/share/zoxide")
+}
+
+/// The directories to leave out: the home directory, unless the user says otherwise.
+pub fn excluded_dirs() -> Vec<Glob> needs { std.sys.Env } fails { Fault } {
+    if setting("_ZO_EXCLUDE_DIRS")? is .Some(list) { return [Glob.parse(text)? for text in std.path.split_paths(list)] }
+    if std.sys.home_dir() is .Some(home) { [Glob.literal(home)] } else { [] }
+}
+
+/// The sum of all ranks above which they shrink.
+pub fn max_age() -> f64 needs { std.sys.Env } fails { Fault } {
+    let .Some(text) = setting("_ZO_MAXAGE")? else { return 10000.0 }
+    let age = try { std.num.parse_u64(text)? } catch {
+        std.Malformed { .. } | std.Overflow { .. } => std.u64.MAX,
+    }
+    if age > 0xFFFF_FFFF { fail Fault { message: "unable to parse _ZO_MAXAGE as integer: $text" } }
+    age.to_f64()
+}
+
+pub fn resolves_symlinks() -> bool needs { std.sys.Env } { is_on("_ZO_RESOLVE_SYMLINKS") }
+
+pub fn echoes() -> bool needs { std.sys.Env } { is_on("_ZO_ECHO") }
+
+/// Whether to choose exactly as zoxide would.
+pub fn is_strict() -> bool needs { std.sys.Env } { is_on("_ZB_STRICT") }

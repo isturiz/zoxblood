@@ -1,0 +1,137 @@
+/// Finding a directory.
+namespace zoxblood
+
+pub struct Search {
+    pub keywords: Keywords,
+    /// Also directories that aren't there.
+    pub all: bool = false,
+    /// A directory that's no answer, usually the current one.
+    pub exclude: Option<str> = .None,
+    /// Only directories in this one.
+    pub base_dir: Option<str> = .None,
+    /// Choose exactly as zoxide would.
+    pub strict: bool = false,
+    pub now: u64,
+}
+
+/// A directory that may be the answer.
+@derive(Copy)
+priv struct Candidate {
+    place: u64,
+    /// Its name is the last keyword, not just a part of it.
+    named: bool,
+    score: f64,
+}
+
+/// What a search found, best first.
+pub struct Found {
+    pub dirs: Vec<Dir>,
+    /// The excluded directory would have been one of them.
+    pub here: bool,
+    /// Entries nobody needs any more.
+    pub stale: Vec<str>,
+}
+
+priv fn better(a: Candidate, b: Candidate) -> Ordering {
+    if a.named != b.named { return if a.named { .Less } else { .Greater } }
+    if a.score != b.score { return if a.score > b.score { .Less } else { .Greater } }
+    // zoxide reads the file from its end.
+    b.place.cmp(a.place)
+}
+
+/// The first `limit` directories that match.
+pub fn find(dirs: [Dir], s: Search, globs: [Glob], limit: u64) -> Found needs { std.sys.Fs, std.sys.Env } {
+    let candidates: Vec<Candidate> = []
+    for i in 0..dirs.len() {
+        let path: view str = dirs[i].path
+        if !s.keywords.match(path) || !is_in(path, s.base_dir) { continue }
+        candidates.push(Candidate { place: i, named: !s.strict && s.keywords.names(path), score: dirs[i].score(s.now) })
+    }
+    candidates.sort_by({ a, b => better(a, b) })
+    collect(dirs, candidates, s, globs, limit)
+}
+
+/// The first `limit` directories that are close to what was typed.
+pub fn guess(dirs: [Dir], s: Search, globs: [Glob], limit: u64) -> Found needs { std.sys.Fs, std.sys.Env } {
+    let candidates: Vec<(u64, Candidate)> = []
+    for i in 0..dirs.len() {
+        let path: view str = dirs[i].path
+        if !is_in(path, s.base_dir) { continue }
+        let .Some(far) = s.keywords.distance(path) else { continue }
+        candidates.push((far, Candidate { place: i, named: false, score: dirs[i].score(s.now) }))
+    }
+    candidates.sort_by({ a, b => if a.0 != b.0 { a.0.cmp(b.0) } else { better(a.1, b.1) } })
+    collect(dirs, [c.1 for c in candidates], s, globs, limit)
+}
+
+priv fn collect(dirs: [Dir], candidates: [Candidate], s: Search, globs: [Glob], limit: u64) -> Found needs { std.sys.Fs, std.sys.Env } {
+    let found = Found { dirs: [], here: false, stale: [] }
+    let forget_before = if s.now > 3 * MONTH { s.now - 3 * MONTH } else { 0 }
+    let resolved = resolves_symlinks()
+    for c in candidates {
+        if found.dirs.len() == limit { break }
+        let d = dirs[c.place]
+        if is_excluded(d.path, globs) {
+            found.stale.push(d.path.clone())
+            continue
+        }
+        if !s.all && !still_there(d.path, resolved) {
+            if d.last_accessed < forget_before { found.stale.push(d.path.clone()) }
+            continue
+        }
+        if s.exclude is .Some(here) && here == d.path {
+            found.here = true
+            continue
+        }
+        found.dirs.push(d.clone())
+    }
+    found
+}
+
+/// Whether `path` is a directory. If symlinks were resolved when it was added, one that's a
+/// symlink now isn't what was meant.
+priv fn still_there(path: str, resolved: bool) -> bool needs { std.sys.Fs } {
+    if !resolved { return is_dir(path) }
+    try { std.sys.Fs.lstat(path)?.kind is .Dir } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn is_in(path: str, base: Option<str>) -> bool {
+    let .Some(dir) = base else { return true }
+    if dir == "/" { return true }
+    path.starts_with(dir) && (path.len() == dir.len() || path.byte(dir.len()) == '/')
+}
+
+/// The directory below `from` that the keywords lead to, one level for each.
+pub fn below(from: str, k: Keywords) -> Option<str> needs { std.sys.Fs } {
+    if k.is_empty() { return .None }
+    let at = from.clone()
+    for word in k.parts() {
+        let best: Option<(u64, str)> = .None
+        let entries = try { std.sys.Fs.list(at)? } catch { std.sys.IoError { .. } => return .None }
+        for e in entries {
+            if !(e.kind is .Dir | .Symlink) || (e.name.starts_with(".") && !word.starts_with(".")) { continue }
+            let name = fold(e.name)
+            let rank: u64 = if name == word { 0 } else if name.starts_with(word) { 1 } else if name.contains(word) { 2 } else { continue }
+            // Of two that are as good, the shorter name has less that wasn't typed.
+            if best is .Some(b) && (b.0, b.1.len()) <= (rank, e.name.len()) { continue }
+            if e.kind is .Symlink && !is_dir(std.path.join(at, e.name)) { continue }
+            best = .Some((rank, e.name.clone()))
+        }
+        let .Some(b) = best else { return .None }
+        at = std.path.join(at, b.1)
+    }
+    .Some(at)
+}
+
+/// Drops entries that a search found to be stale.
+pub fn forget(store: Store, stale: [str], now: u64) needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    if stale.is_empty() { return }
+    let lock = store.lock()?
+    defer std.sys.Fs.Lock.release(move lock)
+    let dirs = store.read()?
+    for path in stale {
+        // Someone may have been there in the meantime.
+        if place_of(dirs, path) is .Some(i) && dirs[i].last_accessed < now { drop_dir(mut dirs, i) }
+    }
+    store.write(dirs)?
+}

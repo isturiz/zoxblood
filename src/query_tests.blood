@@ -1,0 +1,91 @@
+namespace zoxblood
+
+priv const NOW: u64 = 1_000_000_000
+
+priv fn dir(path: str, rank: f64, age: u64) -> Dir { Dir { path: path.clone(), rank, last_accessed: NOW - age } }
+
+/// The directories of these tests, all there except `/gone`.
+priv fn known() -> Vec<Dir> needs { std.sys.Fs } fails { std.sys.IoError } {
+    for path in ["/w/foo", "/w/foobar", "/w/deep/foo", "/w/brsync", "/w/deep/src/lib", "/w/deep/srv"] { std.sys.Fs.make_dir_all(path)? }
+    [dir("/w/foo", 1.0, 0), dir("/w/foobar", 50.0, 0), dir("/w/deep/foo", 2.0, 0), dir("/w/brsync", 3.0, 0), dir("/gone/foo", 90.0, 0)]
+}
+
+priv fn search(words: [str]) -> Search { Search { keywords: Keywords.new(words), now: NOW } }
+
+priv fn paths(f: Found) -> Vec<str> { [d.path.clone() for d in f.dirs] }
+
+test "a whole name goes before a part of one that's used more" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        let dirs = known()?
+        assert paths(find(dirs, search(["foo"]), [], 9)) == ["/w/deep/foo", "/w/foo", "/w/foobar"]
+        let as_zoxide = Search { strict: true, ..search(["foo"]) }
+        assert paths(find(dirs, as_zoxide, [], 9)) == ["/w/foobar", "/w/deep/foo", "/w/foo"]
+    }
+}
+
+test "searches can be narrowed" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        let dirs = known()?
+        assert paths(find(dirs, Search { all: true, ..search(["foo"]) }, [], 1)) == ["/gone/foo"]
+        assert paths(find(dirs, Search { base_dir: .Some("/w/deep"), ..search(["foo"]) }, [], 9)) == ["/w/deep/foo"]
+        assert paths(find(dirs, Search { base_dir: .Some("/w/fo"), ..search(["foo"]) }, [], 9)).is_empty()
+        let only = find(dirs, Search { exclude: .Some("/w/brsync"), ..search(["brsync"]) }, [], 1)
+        assert only.dirs.is_empty() && only.here
+    }
+}
+
+test "old entries that are gone, and excluded ones, are stale" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        let dirs = known()?
+        dirs.push(dir("/gone/old", 1.0, 4 * MONTH))
+        let found = find(dirs, search([]), [Glob.parse("/w/f*")?], 9)
+        assert paths(found) == ["/w/brsync", "/w/deep/foo"]
+        assert found.stale == ["/w/foobar", "/w/foo", "/gone/old"]
+    }
+}
+
+test "the closest guess wins" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        let dirs = known()?
+        assert paths(guess(dirs, search(["brysnc"]), [], 1)) == ["/w/brsync"]
+        assert paths(guess(dirs, search(["foobr"]), [], 1)) == ["/w/foobar"]
+        assert paths(guess(dirs, search(["zzz"]), [], 1)).is_empty()
+    }
+}
+
+test "keywords lead below a directory" {
+    provide { std.sys.MemFs } {
+        let _ = known()?
+        assert below("/w/deep", Keywords.new(["SR"])) == .Some("/w/deep/src")
+        assert below("/w/deep", Keywords.new(["src", "li"])) == .Some("/w/deep/src/lib")
+        assert below("/w/deep", Keywords.new(["src", "nope"])) is .None && below("/w", Keywords.new([])) is .None
+    }
+}
+
+test "visits add up, and both can be forgotten" {
+    let env = std.sys.EnvMap.from([("_ZO_DATA_DIR", "/data"), ("HOME", "/w")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Fixed } {
+        let _ = known()?
+        add(["/w/foo", "/w/../w/foo/"], .None)?
+        add(["/w/brsync"], .Some(2.5))?
+        // The home directory is left out.
+        add(["/w"], .None)?
+        let store = Store.open()?
+        assert [(d.path.clone(), d.rank) for d in store.read()?] == [("/w/foo", 2.0), ("/w/brsync", 2.5)]
+        remove(["/w/foo"])?
+        assert store.read()?.len() == 1
+        let refused = try {
+            remove(["/w/brsync", "/nope"])?
+            false
+        } catch { Fault { .. } => true }
+        assert refused && store.read()?.len() == 1
+    }
+}
+
+test "ranks shrink when they add up to too much" {
+    let dirs: Vec<Dir> = [dir("/a", 60.0, 0), dir("/b", 1.0, 0), dir("/c", 39.0, 0)]
+    shrink(mut dirs, 100.0)
+    assert dirs.len() == 3
+    shrink(mut dirs, 50.0)
+    assert [d.path.clone() for d in dirs] == ["/a", "/c"] && dirs[0].rank == 27.0
+}

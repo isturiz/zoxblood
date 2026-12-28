@@ -1,0 +1,108 @@
+/// Commands that change the database.
+namespace zoxblood
+
+/// Seconds since 1970.
+priv fn current_time() -> u64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    if ns < 0 { 0 } else { ns.to_u64() / 1_000_000_000 }
+}
+
+/// The current directory, by the way the shell took to it if that's known.
+priv fn here() -> str needs { std.sys.Env, std.sys.Fs } fails { Fault } {
+    try {
+        let real = std.sys.Fs.resolve(".")?
+        if std.sys.Env.var("PWD") is .Some(shown) && std.path.is_abs(shown) {
+            if (std.sys.Fs.resolve(shown) ?? "") == real { return std.path.normalize(shown) }
+        }
+        real
+    } catch { e => fail io_fault("could not get the current directory", e) }
+}
+
+/// `path` from the root, without `.` and `..`, symlinks as they are.
+priv fn absolute(path: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Fault } {
+    std.path.normalize(if std.path.is_abs(path) { path.clone() } else { std.path.join(here()?, path) })
+}
+
+priv fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind is .Dir } catch { std.sys.IoError { .. } => false }
+}
+
+/// Whether the file can't hold `path`, or the user doesn't want it.
+priv fn is_excluded(path: str, globs: [Glob]) -> bool {
+    path.contains("\n") || path.contains("\r") || globs.any({ g => g.matches(path) })
+}
+
+priv fn place_of(dirs: [Dir], path: str) -> Option<u64> { dirs.find_index({ d => d.path == path }) }
+
+/// Fills the place of directory `i` with the last one, as zoxide does.
+priv fn drop_dir(mut dirs: Vec<Dir>, i: u64) {
+    let last = dirs.len() - 1
+    dirs.swap(i, last)
+    dirs.truncate(last)
+}
+
+/// Shrinks every rank once they add up to more than `max_age`, and forgets what falls below 1.
+priv fn shrink(mut dirs: Vec<Dir>, max_age: f64) {
+    let total = 0.0
+    for d in dirs { total += d.rank }
+    if total <= max_age { return }
+    let factor = 0.9 * max_age / total
+    let i = dirs.len()
+    while i > 0 {
+        i -= 1
+        dirs[i].rank *= factor
+        if dirs[i].rank < 1.0 { drop_dir(mut dirs, i) }
+    }
+}
+
+/// Counts a visit to each of `paths`.
+pub fn add(paths: [str], score: Option<f64>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Fault } {
+    let oldest = max_age()?
+    let globs = excluded_dirs()?
+    let now = current_time()
+    let by = score ?? 1.0
+    let store = Store.open()?
+    let lock = store.lock()?
+    defer std.sys.Fs.Lock.release(move lock)
+    let dirs = store.read()?
+    let changed = false
+    for typed in paths {
+        let path = if resolves_symlinks() {
+            try { std.sys.Fs.resolve(typed)? } catch { e => fail io_fault("could not resolve path: $typed", e) }
+        } else { absolute(typed)? }
+        let known = place_of(dirs, path)
+        if is_excluded(path, globs) {
+            if known is .Some(i) {
+                drop_dir(mut dirs, i)
+                changed = true
+            }
+            continue
+        }
+        if !is_dir(path) { fail Fault { message: "not a directory: $path" } }
+        if known is .Some(i) {
+            dirs[i].rank = std.f64.max(dirs[i].rank + by, 0.0)
+            dirs[i].last_accessed = now
+        } else {
+            dirs.push(Dir { path, rank: std.f64.max(by, 0.0), last_accessed: now })
+        }
+        changed = true
+    }
+    if !changed { return }
+    shrink(mut dirs, oldest)
+    store.write(dirs)?
+}
+
+/// Forgets each of `paths`, or none if one isn't known.
+pub fn remove(paths: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Fault } {
+    let store = Store.open()?
+    let lock = store.lock()?
+    defer std.sys.Fs.Lock.release(move lock)
+    let dirs = store.read()?
+    for typed in paths {
+        let known = place_of(dirs, typed)
+        if known is .None { known = place_of(dirs, absolute(typed)?) }
+        let .Some(i) = known else { fail Fault { message: "path not found in database: $typed" } }
+        drop_dir(mut dirs, i)
+    }
+    if !paths.is_empty() { store.write(dirs)? }
+}

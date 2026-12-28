@@ -1,0 +1,56 @@
+/// The file that holds the directories, shared with zoxide.
+namespace zoxblood
+
+/// How long to wait for another zoxblood that's saving.
+priv const PATIENCE: std.time.Duration = std.time.Duration { ns: 5_000_000_000 }
+
+pub struct Store {
+    priv path: str
+}
+
+pub fn Store.open() -> Store needs { std.sys.Env, std.sys.Fs } fails { Fault } {
+    let path = std.path.join(data_dir()?, "db.txt")
+    // A symlink stays; what it leads to is replaced.
+    Store { path: std.sys.Fs.resolve(path) ?? path }
+}
+
+/// Keeps other zoxbloods from saving until it's released, so that no visit is lost between
+/// reading and writing.
+pub fn Store.lock(s: Store) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(s.path) ?? "/")?
+        std.sys.Fs.lock_path_within(s.path, PATIENCE)?
+    } catch {
+        e => fail io_fault("could not lock the database: ${s.path}", e),
+    }
+}
+
+/// Every directory in the file. No file is no directories.
+pub fn Store.read(s: Store) -> Vec<Dir> needs { std.sys.Fs } fails { Fault } {
+    let bytes = try { std.sys.Fs.read(s.path)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return [],
+        e => fail io_fault("could not read the database: ${s.path}", e),
+    }
+    try { read_dirs(bytes)? } catch {
+        Fault { message } => fail Fault { message: "could not parse the database: ${s.path}\n$message" },
+    }
+}
+
+/// Replaces the file in one step, with the permissions it had.
+pub fn Store.write(s: Store, dirs: [Dir]) needs { std.sys.Fs } fails { Fault } {
+    let bits: u32 = try { std.sys.Fs.stat(s.path)?.mode.to_u32() & 0o777 } catch { std.sys.IoError { .. } => 0 }
+    try {
+        let file = std.sys.AtomicFile.create(s.path, if bits == 0 { 0o644 } else { bits })?
+        let problem: Option<std.sys.IoError> = try {
+            file.write_all(write_dirs(dirs))?
+            .None
+        } catch { e => .Some(e) }
+        if problem is .Some(e) {
+            std.sys.AtomicFile.abort(move file)
+            fail e.clone()
+        }
+        std.sys.AtomicFile.commit_durable(move file, .Ordered)?
+    } catch {
+        e => fail io_fault("could not write the database: ${s.path}", e),
+    }
+}

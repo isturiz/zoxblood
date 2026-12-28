@@ -1,7 +1,113 @@
+/// The `zoxblood` command.
 namespace zoxblood
 
-const VERSION: str = "0.1.0"
+@derive(cli.Command)
+@cli.Command(
+    name: "zoxblood",
+    about: "A smarter cd command for your terminal: zoxide in Blood",
+    version: "zoxblood 0.1.0",
+    after_help: r#"Environment variables:
+  _ZO_DATA_DIR          Path for the database, shared with zoxide
+  _ZO_ECHO              Print the matched directory before navigating to it when set to 1
+  _ZO_EXCLUDE_DIRS      List of directory globs to be excluded
+  _ZO_MAXAGE            Maximum total age after which entries start getting deleted
+  _ZO_RESOLVE_SYMLINKS  Resolve symlinks when storing paths
+  _ZB_STRICT            Choose exactly as zoxide would when set to 1"#,
+)
+pub enum Command {
+    @cli.Command(help: "Add a new directory or increment its rank")
+    Add {
+        @cli.Command(positional: true, complete: "dirs", help: "The directories") paths: Vec<str>,
+        @cli.Command(short: "s", help: "How much to add to the rank, instead of 1") score: Option<f64>,
+    },
+    @cli.Command(help: "Search for a directory in the database")
+    Query {
+        @cli.Command(positional: true, help: "Parts of the path, in order") keywords: Vec<str>,
+        @cli.Command(short: "a", help: "Show unavailable directories") all: bool,
+        @cli.Command(short: "l", help: "List all matching directories") list: bool,
+        @cli.Command(short: "s", help: "Print score with results") score: bool,
+        @cli.Command(value_name: "path", complete: "dirs", help: "Exclude the current directory") exclude: Option<str>,
+        @cli.Command(value_name: "path", complete: "dirs", help: "Only search within this directory") base_dir: Option<str>,
+    },
+    @cli.Command(help: "Remove a directory from the database")
+    Remove {
+        @cli.Command(positional: true, complete: "dirs", help: "The directories") paths: Vec<str>,
+    },
+}
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out("zoxblood $VERSION\n")?
+bundle Machine = { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+
+/// Writes to standard output. Who reads it may have seen enough.
+priv fn print(text: str) needs { std.sys.Stdio } fails { Fault } {
+    try { let _ = std.sys.Stdio.write_out_or_broken_pipe(text)? } catch { e => fail io_fault("could not write to stdout", e) }
+}
+
+priv fn show(d: Dir, scored: bool, now: u64) -> str {
+    if scored { "${show_score(d.score(now))} ${d.path}\n" } else { "${d.path}\n" }
+}
+
+priv fn run_query(s: Search, list: bool, scored: bool) needs { Machine } fails { Fault } {
+    let globs = excluded_dirs()?
+    let store = Store.open()?
+    let dirs = store.read()?
+    let found = find(dirs, s, globs, if list { std.u64.MAX } else { 1 })
+    if list {
+        let out = ""
+        for d in found.dirs { out.push(show(d, scored, s.now)) }
+        print(out)?
+    } else if !found.dirs.is_empty() {
+        print(show(found.dirs[0], scored, s.now))?
+    } else if found.here {
+        fail Fault { message: "you are already in the only match" }
+    } else {
+        print(show(second_best(dirs, s, globs)?, scored, s.now))?
+    }
+    // The user came for a directory, so a problem with old entries isn't theirs.
+    forget(store, found.stale, s.now) ?? ()
+}
+
+/// Where to go when no directory in the database matches.
+priv fn second_best(dirs: [Dir], s: Search, globs: [Glob]) -> Dir needs { Machine } fails { Fault } {
+    if !s.strict {
+        let from = s.base_dir ?? here()?
+        if below(from, s.keywords) is .Some(path) { return Dir { path: path.clone(), rank: 0.0, last_accessed: s.now } }
+        let close = guess(dirs, s, globs, 1)
+        if !close.dirs.is_empty() {
+            std.sys.Stdio.eprintln("zoxblood: no match found, guessing ${close.dirs[0].path}")
+            return close.dirs[0].clone()
+        }
+    }
+    fail Fault { message: "no match found" }
+}
+
+priv fn run(c: Command) needs { Machine } fails { Fault } {
+    match c {
+        .Add { paths, score } => {
+            if paths.is_empty() { fail Fault { message: "add needs a directory" } }
+            add(paths, score)?
+        },
+        .Query { keywords, all, list, score, exclude, base_dir } => {
+            let base: Option<str> = if base_dir is .Some(dir) { .Some(absolute(dir)?) } else { .None }
+            let s = Search {
+                keywords: Keywords.new(keywords), all, exclude: exclude.clone(), base_dir: base,
+                strict: is_strict(), now: current_time(),
+            }
+            run_query(s, list, score)?
+        },
+        .Remove { paths } => remove(paths)?,
+    }
+}
+
+pub fn main() -> u8 needs { Machine, std.sys.Process } {
+    std.sys.Process.ignore_sigpipe()
+    try {
+        run(cli.parse_bytes<Command>(std.os.args_bytes())?)?
+        0
+    } catch {
+        Fault { message } => {
+            std.sys.Stdio.eprintln("zoxblood: $message")
+            1
+        },
+        u => cli.report(u),
+    }
 }
