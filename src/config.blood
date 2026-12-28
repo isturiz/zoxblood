@@ -13,20 +13,21 @@ priv fn is_on(name: str) -> bool needs { std.sys.Env } { std.sys.Env.var(name) =
 /// Where the database is.
 pub fn data_dir() -> str needs { std.sys.Env } fails { Fault } {
     if setting("_ZO_DATA_DIR")? is .Some(dir) {
-        if !std.path.is_abs(dir) { fail Fault { message: "_ZO_DATA_DIR must be an absolute path" } }
+        if !is_full(dir) { fail Fault { message: "_ZO_DATA_DIR must be an absolute path" } }
         return dir.clone()
     }
-    if std.sys.Env.var("XDG_DATA_HOME") is .Some(base) && std.path.is_abs(base) { return std.path.join(base, "zoxide") }
+    let base = if std.os.target() is .Windows { "LOCALAPPDATA" } else { "XDG_DATA_HOME" }
+    if std.sys.Env.var(base) is .Some(dir) && is_full(dir) { return join(dir, "zoxide") }
     let .Some(home) = std.sys.home_dir() else {
         fail Fault { message: "could not find data directory, please set _ZO_DATA_DIR manually" }
     }
-    std.path.join(home, ".local/share/zoxide")
+    join(home, if std.os.target() is .Windows { "AppData\\Local\\zoxide" } else { ".local/share/zoxide" })
 }
 
 /// Where zoxide kept its binary database before 0.11.
 pub fn old_data_dir() -> str needs { std.sys.Env } fails { Fault } {
     if std.os.target() is .MacOs && setting("_ZO_DATA_DIR")? is .None && std.sys.home_dir() is .Some(home) {
-        return std.path.join(home, "Library/Application Support/zoxide")
+        return join(home, "Library/Application Support/zoxide")
     }
     data_dir()?
 }

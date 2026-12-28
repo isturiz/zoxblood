@@ -1,0 +1,30 @@
+/// Paths as the system writes them. On Windows that's with drives, and with either slash.
+namespace zoxblood
+
+priv fn join(base: str, child: str) -> str { std.path.join_in(std.path.host_flavor(), base, child) }
+
+/// Whether `path` means the same wherever the program runs.
+priv fn is_full(path: str) -> bool {
+    if std.path.host_flavor() is .Windows { std.path.is_fully_qualified_win(path) } else { std.path.is_abs(path) }
+}
+
+priv fn is_sep(flavor: std.path.PathFlavor, b: u8) -> bool { std.path.is_sep_in(flavor, b) }
+
+/// `path` from the root, without `.` and `..`, for a program that runs in `here`.
+priv fn resolve_from(flavor: std.path.PathFlavor, here: str, path: str) -> str {
+    let from = here.clone()
+    let rest = path.clone()
+    // `C:name` starts at the current directory of that drive, which is only known for this one.
+    if flavor is .Windows && path.len() >= 2 && path.byte(1) == ':' && (path.len() == 2 || !is_sep(flavor, path.byte(2))) {
+        if std.text.ascii_lower(here.byte(0)) != std.text.ascii_lower(path.byte(0)) { from = "${path[..2]}\\" }
+        rest = path[2..].clone()
+    }
+    std.path.normalize_in(flavor, std.path.join_in(flavor, from, rest))
+}
+
+/// Whether `path` is `dir` or in it.
+priv fn is_in(flavor: std.path.PathFlavor, path: str, dir: str) -> bool {
+    if !path.starts_with(dir) { return false }
+    // A root ends in its separator.
+    path.len() == dir.len() || is_sep(flavor, path.byte(dir.len())) || (!dir.is_empty() && is_sep(flavor, dir.byte(dir.len() - 1)))
+}

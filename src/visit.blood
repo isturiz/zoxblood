@@ -11,8 +11,8 @@ priv fn current_time() -> u64 needs { std.sys.Clock } {
 priv fn here() -> str needs { std.sys.Env, std.sys.Fs } fails { Fault } {
     try {
         let real = std.sys.Fs.resolve(".")?
-        if std.sys.Env.var("PWD") is .Some(shown) && std.path.is_abs(shown) {
-            if (std.sys.Fs.resolve(shown) ?? "") == real { return std.path.normalize(shown) }
+        if std.sys.Env.var("PWD") is .Some(shown) && is_full(shown) {
+            if (std.sys.Fs.resolve(shown) ?? "") == real { return std.path.normalize_in(std.path.host_flavor(), shown) }
         }
         real
     } catch { e => fail io_fault("could not get current directory", e) }
@@ -20,7 +20,9 @@ priv fn here() -> str needs { std.sys.Env, std.sys.Fs } fails { Fault } {
 
 /// `path` from the root, without `.` and `..`, symlinks as they are.
 priv fn absolute(path: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Fault } {
-    std.path.normalize(if std.path.is_abs(path) { path.clone() } else { std.path.join(here()?, path) })
+    let flavor = std.path.host_flavor()
+    // Only a path that isn't full needs to know where the program runs, which can fail.
+    resolve_from(flavor, if is_full(path) { "" } else { here()? }, path)
 }
 
 priv fn is_dir(path: str) -> bool needs { std.sys.Fs } {

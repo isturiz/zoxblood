@@ -5,6 +5,7 @@ namespace zoxblood
 @derive(Copy, Eq, Show)
 pub struct Cancelled {}
 
+priv const NO_FZF: str = "could not find fzf, is it installed?"
 priv const ALWAYS: [str; 3] = ["--delimiter=\t", "--nth=2", "--read0"]
 priv const LOOK: [str; 11] = [
     "--exact", "--no-sort", "--bind=ctrl-z:ignore,btab:up,tab:down", "--cycle", "--keep-right", "--border=sharp",
@@ -28,23 +29,29 @@ pub fn fzf_list(dirs: [Dir], now: u64) -> str {
 }
 
 /// Shows the screen of `edit` until the user leaves it.
-pub fn show_editor() needs { std.sys.Env, std.sys.Process } fails { Fault, Cancelled } {
-    let _ = run_fzf(with_preview(fzf(EDIT_LOOK)), "")?
+pub fn show_editor() needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fault, Cancelled } {
+    let _ = run_fzf(with_preview(fzf(EDIT_LOOK)?), "")?
 }
 
 /// Shows `dirs` with their scores and answers the line that was chosen.
-pub fn choose(dirs: [Dir], now: u64) -> str needs { std.sys.Env, std.sys.Process } fails { Fault, Cancelled } {
+pub fn choose(dirs: [Dir], now: u64) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fault, Cancelled } {
     let list = fzf_list(dirs, now)
     if setting("_ZO_FZF_OPTS")? is .Some(options) {
-        let command = fzf([])
+        let command = fzf([])?
         command.env = .Some(environment([("FZF_DEFAULT_OPTS", options.clone())]))
         return run_fzf(command, list)?
     }
-    run_fzf(with_preview(fzf(LOOK)), list)?
+    run_fzf(with_preview(fzf(LOOK)?), list)?
 }
 
-priv fn fzf(look: [str]) -> std.sys.Command {
-    let command = std.sys.command("fzf")
+priv fn fzf(look: [str]) -> std.sys.Command needs { std.sys.Env, std.sys.Fs } fails { Fault } {
+    // Windows would also look in the current directory, where anyone may have put one.
+    let program = "fzf"
+    if std.os.target() is .Windows {
+        let .Some(found) = std.sys.which("fzf.exe", .BinaryOnly) else { fail Fault { message: NO_FZF } }
+        program = found
+    }
+    let command = std.sys.command(program)
     for arg in ALWAYS { command.args.push(arg.clone()) }
     for arg in look { command.args.push(arg.clone()) }
     command
@@ -52,6 +59,7 @@ priv fn fzf(look: [str]) -> std.sys.Command {
 
 /// The preview runs in a plain shell, whichever the user has.
 priv fn with_preview(move command: std.sys.Command) -> std.sys.Command needs { std.sys.Env } {
+    if std.os.target() is .Windows { return command }
     command.args.push(if std.os.target() is .Linux {
         "--preview=\\command -p ls -Cp --color=always --group-directories-first {2..}"
     } else {
@@ -66,7 +74,7 @@ priv fn with_preview(move command: std.sys.Command) -> std.sys.Command needs { s
 priv fn run_fzf(command: std.sys.Command, list: str) -> str needs { std.sys.Process } fails { Fault, Cancelled } {
     let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: false, reset_sigpipe: true }
     let fzf = try { std.sys.spawn_io(command, options)? } catch {
-        std.sys.IoError { kind: .NotFound, .. } => fail Fault { message: "could not find fzf, is it installed?" },
+        std.sys.IoError { kind: .NotFound, .. } => fail Fault { message: NO_FZF },
         e => fail io_fault("could not launch fzf", e),
     }
     let chosen = std.bytes.Bytes.new()

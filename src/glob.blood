@@ -14,16 +14,19 @@ priv enum Piece {
 }
 
 pub struct Glob {
-    priv pieces: Vec<Piece>
+    priv pieces: Vec<Piece>,
+    priv flavor: std.path.PathFlavor,
 }
 
 /// The glob that only matches `text`.
 pub fn Glob.literal(text: str) -> Glob {
     let bytes: [u8] = text
-    Glob { pieces: [Piece.Byte { b } for b in bytes] }
+    Glob { pieces: [Piece.Byte { b } for b in bytes], flavor: std.path.host_flavor() }
 }
 
-pub fn Glob.parse(text: str) -> Glob fails { Fault } {
+pub fn Glob.parse(text: str) -> Glob fails { Fault } { Glob.for_system(std.path.host_flavor(), text)? }
+
+pub fn Glob.for_system(flavor: std.path.PathFlavor, text: str) -> Glob fails { Fault } {
     let pieces: Vec<Piece> = []
     let i: u64 = 0
     while i < text.len() {
@@ -40,7 +43,7 @@ pub fn Glob.parse(text: str) -> Glob fails { Fault } {
                     continue
                 }
                 if i - from > 2 { fail bad_glob(text, "wildcards are either regular `*` or recursive `**`") }
-                if (from > 0 && text.byte(from - 1) != '/') || (i < text.len() && text.byte(i) != '/') {
+                if (from > 0 && !is_sep(flavor, text.byte(from - 1))) || (i < text.len() && !is_sep(flavor, text.byte(i))) {
                     fail bad_glob(text, "recursive wildcards must form a single path component")
                 }
                 if i < text.len() { i += 1 }
@@ -53,7 +56,7 @@ pub fn Glob.parse(text: str) -> Glob fails { Fault } {
             },
         }
     }
-    Glob { pieces }
+    Glob { pieces, flavor }
 }
 
 priv fn bad_glob(text: str, why: str) -> Fault { Fault { message: "invalid glob in _ZO_EXCLUDE_DIRS: $text: $why" } }
@@ -84,30 +87,32 @@ priv fn parse_class(text: str, open: u64, mut pieces: Vec<Piece>) -> u64 fails {
 }
 
 /// Whether the whole of `path` matches.
-pub fn Glob.matches(g: Glob, path: str) -> bool { match_from(g.pieces, 0, path, 0) }
+pub fn Glob.matches(g: Glob, path: str) -> bool { match_from(g, 0, path, 0) }
 
-priv fn match_from(pieces: [Piece], from: u64, path: str, start: u64) -> bool {
+priv fn match_from(g: Glob, from: u64, path: str, start: u64) -> bool {
     let at = start
-    for i in from..pieces.len() {
-        match pieces[i] {
+    for i in from..g.pieces.len() {
+        match g.pieces[i] {
             .Any => {
                 while true {
-                    if match_from(pieces, i + 1, path, at) { return true }
+                    if match_from(g, i + 1, path, at) { return true }
                     if at == path.len() { return false }
                     at += std.text.decode_char(path, at).len
                 }
             },
             .Components => {
-                if i + 1 == pieces.len() { return true }
+                if i + 1 == g.pieces.len() { return true }
                 while true {
-                    if match_from(pieces, i + 1, path, at) { return true }
-                    while at < path.len() && path.byte(at) != '/' { at += 1 }
+                    if match_from(g, i + 1, path, at) { return true }
+                    while at < path.len() && !is_sep(g.flavor, path.byte(at)) { at += 1 }
                     if at == path.len() { return false }
                     at += 1
                 }
             },
             .Byte { b } => {
-                if at == path.len() || path.byte(at) != b { return false }
+                if at == path.len() { return false }
+                // Either separator stands for both.
+                if path.byte(at) != b && !(is_sep(g.flavor, b) && is_sep(g.flavor, path.byte(at))) { return false }
                 at += 1
             },
             .One => {

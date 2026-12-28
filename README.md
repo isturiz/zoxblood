@@ -8,7 +8,7 @@ written in [Blood](https://github.com/anomalyco/blood).
 <sub>[Watch it with sound](docs/intro.mp4). Made with [Bloodshot](https://github.com/anomalyco/bloodshot).</sub>
 
 > [!WARNING]
-> Early development. Blood itself is pre-alpha.
+> Blood itself is pre-alpha.
 
 ```sh
 z brsync        # go to the directory you use most that's called brsync
@@ -22,6 +22,9 @@ moment and both can be used side by side.
 
 ## Set up
 
+It runs on macOS, Linux and Windows, and `zi` needs
+[fzf](https://github.com/junegunn/fzf).
+
 Build it with [Blood](https://github.com/anomalyco/blood) 0.0.25, and put
 `build/zoxblood` in your `PATH`:
 
@@ -29,7 +32,8 @@ Build it with [Blood](https://github.com/anomalyco/blood) 0.0.25, and put
 blood build --release zoxblood.main -o build/zoxblood
 ```
 
-Then add it to your shell's configuration, at the end:
+On Windows that's `-o build/zoxblood.exe`. Then add it to your shell's
+configuration, at the end:
 
 | Shell | File | Line |
 |---|---|---|

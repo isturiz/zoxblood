@@ -8,7 +8,8 @@ Everything happens in a temporary directory, with a database of its own.
 import argparse, concurrent.futures, difflib, itertools, os, random, re, shutil, struct, subprocess, sys, tempfile, time
 
 NAMES = ["foo", "bar", "baz", "Foo Bar", "foobar", "src", "lib", "żółw", "ŻÓŁW2", "a", "ab", "x-y", "node_modules"]
-WORDS = ["foo", "FO", "bar", "ba", "src", "/", "a", "foo/b", "żół", "o b", "zzz", "", "x-y", "/src"]
+WINDOWS = os.name == "nt"
+WORDS = ["foo", "FO", "bar", "ba", "src", "/", "a", "foo/b", "żół", "o b", "zzz", "", "x-y", "/src"] + (["\\", "foo\\b", "\\src"] if WINDOWS else [])
 
 
 class Box:
@@ -22,6 +23,8 @@ class Box:
             self.dirs.append(path)
         os.makedirs(self.root + "/bin")
         self.env = {"HOME": self.root, "PATH": f"{self.root}/bin:/usr/bin:/bin", "TERM": "xterm", "LC_ALL": "en_US.UTF-8"}
+        # Windows says where the home directory is without looking at the environment, so it stays.
+        if WINDOWS: self.env = {**os.environ, "PATH": f"{self.root}/bin;{os.environ['PATH']}"}
 
     def run(self, program, *args, data="data", cwd=None, **env):
         env = {**self.env, "_ZO_DATA_DIR": f"{self.root}/{data}", **env}
@@ -29,14 +32,14 @@ class Box:
         return p.returncode, p.stdout.decode(), p.stderr.decode()
 
     def database(self, data):
-        with open(f"{self.root}/{data}/db.txt", encoding="utf-8") as f:
+        with open(f"{self.root}/{data}/db.txt", encoding="utf-8", newline="") as f:
             return f.read()
 
     def fill(self, text):
         for data in ("ours", "theirs"):
             shutil.rmtree(f"{self.root}/{data}", ignore_errors=True)
             os.makedirs(f"{self.root}/{data}")
-            with open(f"{self.root}/{data}/db.txt", "w", encoding="utf-8") as f:
+            with open(f"{self.root}/{data}/db.txt", "w", encoding="utf-8", newline="") as f:
                 f.write(text)
 
 
@@ -67,7 +70,7 @@ def against_zoxide(box, ours, theirs, rng, rounds):
         some = rng.choice(box.dirs)
         flags = [f for f in ("--all", "--score") if rng.random() < 0.3] + rng.choice([[], ["--list"], ["--list"]])
         flags += rng.choice([[], ["--exclude", some], ["--base-dir", os.path.dirname(some)]])
-        env = rng.choice([{}, {"_ZO_EXCLUDE_DIRS": rng.choice(["*/foo", f"{box.root}/w/**/src", "*[a-c]", "*/f?o:*/lib*", ""])}])
+        env = rng.choice([{}, {"_ZO_EXCLUDE_DIRS": rng.choice(["*/foo", f"{box.root}/w/**/src", "*[a-c]", f"*/f?o{os.pathsep}*/lib*", ""])}])
         command = rng.choice([["query", *flags, "--", *words]] * 4 + [["add", some, f"--score={rng.choice([1, 2.5, -3])}"], ["add", box.dirs[0], some],
                               ["remove", rng.choice(paths)], ["remove", "/nope"], ["add", "/nope"]])
         if command[0] == "add": env["_ZO_MAXAGE"] = rng.choice(["10000", "50000", "4000000000"])
@@ -155,26 +158,29 @@ def imports(box, ours, theirs):
         ("z.lua", z, ".zlua", {}), ("z.lua", z, "l", {"_ZL_DATA": f"{home}/l"}), ("z.lua", z, ".zlua", {"_ZL_DATA": "C:\\zlua"}),
         ("z.lua", z, ".local/share/zlua/zlua.txt", {}), ("z.lua", z, "x/zlua/zlua.txt", {"XDG_DATA_HOME": f"{home}/x"}),
         ("autojump", autojump, f"{local}/autojump/autojump.txt", {}), ("atuin", atuin, "atuin", {}),
-        ("z", b"", ".z", {}), ("z", z, "missing", {}), ("autojump", z, "missing", {}), ("z.lua", z, "missing", {}),
+        ("z", b"", "empty", {"_Z_DATA": f"{home}/empty"}), ("z", b"", ".z", {}), ("z", z, "missing", {}), ("autojump", z, "missing", {}), ("z.lua", z, "missing", {}),
     ]
     if sys.platform == "linux": cases.append(("autojump", autojump, "x/autojump/autojump.txt", {"XDG_DATA_HOME": f"{home}/x"}))
+    if WINDOWS:
+        cases = [c for c in cases if c[3] and any(c[3].values()) and "XDG_DATA_HOME" not in c[3] and c[3] != {"_ZL_DATA": "C:\\zlua"}]
+        cases.append(("autojump", autojump, "autojump/autojump.txt", {"APPDATA": home}))
     now = int(time.time())
     for n, (source, text, where, env) in enumerate(cases):
         for filled, args in ((False, []), (True, []), (True, ["--merge"])):
             shutil.rmtree(home, ignore_errors=True)
             os.makedirs(os.path.dirname(f"{home}/{where}"))
             with open(f"{home}/{where}", "wb") as f: f.write(text)
-            fake_program(box, "atuin", f'[ "$*" = "history list --format={{time}}\t{{directory}} --print0 --tz=utc" ] && cat "{home}/atuin"')
+            if not WINDOWS: fake_program(box, "atuin", f'[ "$*" = "history list --format={{time}}\t{{directory}} --print0 --tz=utc" ] && cat "{home}/atuin"')
             box.fill(f"{now:010}\t{4:010.2f}\t{a}\n" if filled else "")
             # The flag may stand on either side.
             command = ["import", *args, source] if n % 2 else ["import", source, *args]
             x = box.run(ours, *command, data="ours", HOME=home, **env)
             y = box.run(theirs, *command, data="theirs", HOME=home, **env)
-            where_said = [[re.split(r": |, ", line)[0] for line in out[2].splitlines()] for out in (x, y)] if y[0] == 0 else [0, 0]
+            where_said = [[re.split(r": ", line)[0] for line in out[2].splitlines()] for out in (x, y)] if y[0] == 0 else [0, 0]
             same = x[0] == y[0] and where_said[0] == where_said[1] and sorted(box.database("ours").splitlines()) == sorted(box.database("theirs").splitlines())
             check(f"import {source} from {where}, {args}, {'filled' if filled else 'empty'}", same,
                   f"  ours   {x}\n{box.database('ours')}\n  theirs {y}\n{box.database('theirs')}")
-    os.remove(box.root + "/bin/atuin")
+    if not WINDOWS: os.remove(box.root + "/bin/atuin")
     box.fill("")
     check("no atuin", box.run(ours, "import", "atuin", data="ours")[0] == 1 == box.run(theirs, "import", "atuin", data="theirs")[0])
 
@@ -185,12 +191,14 @@ def editing(box, ours, theirs):
     steps = [["reload"], ["increment", d[1]], ["decrement", d[1]], ["decrement", d[1]], ["delete", "/gone"], ["delete", "/gone"], ["increment", "/gone"],
              ["increment", d[5]], ["increment", box.root], ["increment", "relative"], ["reload"]]
     box.fill(text)
-    fake_program(box, "fzf", 'printf "%s\n" "$@" "$CLICOLOR$CLICOLOR_FORCE$SHELL"; cat; exit 130')
-    outs = [box.run(p, "edit", data=data) for p, data in ((ours, "ours"), (theirs, "theirs"))]
-    check("edit leaves quietly and sorts the file", outs[0] == outs[1] == (130, "", "") and box.database("ours") == box.database("theirs"), outs)
+    if not WINDOWS:
+        fake_program(box, "fzf", 'printf "%s\n" "$@" "$CLICOLOR$CLICOLOR_FORCE$SHELL"; cat; exit 130')
+        outs = [box.run(p, "edit", data=data) for p, data in ((ours, "ours"), (theirs, "theirs"))]
+        check("edit leaves quietly and sorts the file", outs[0] == outs[1] == (130, "", "") and box.database("ours") == box.database("theirs"), outs)
     for step in steps:
         a, b = box.run(ours, "edit", *step, data="ours"), box.run(theirs, "edit", *step, data="theirs")
         check(f"edit {step}", a[:2] == b[:2] and lines(box.database("ours")) == lines(box.database("theirs")), f"  {a}\n  {b}")
+    if WINDOWS: return
     for command in (["edit"], ["query", "-i"], ["query", "-i", "nothing"]):
         box.fill(text)
         for name, end in (("chosen", "0"), ("failed", "2"), ("killed", "143"), ("odd", "77")):
@@ -222,9 +230,9 @@ def choosing(box, ours):
 
 def in_shell(box, name, program):
     """A session in a shell: visits, z with one and more keywords, z - and zi."""
-    f, tmp = f"{box.root}/f", f"{box.root}/script"
-    init = box.run(box.root + "/bin/zoxblood", "init", name, *(["--hook", "prompt"] if name == "posix" else []))[1]
-    with open(tmp, "w") as file: file.write(init)
+    f, tmp = os.path.join(box.root, "f"), f"{box.root}/script"
+    init = box.run(box.root + ("/bin/zoxblood.exe" if WINDOWS else "/bin/zoxblood"), "init", name, *(["--hook", "prompt"] if name == "posix" else []))[1]
+    with open(tmp, "w", encoding="utf-8") as file: file.write(init)
     say = {"tcsh": 'echo "@$cwd"', "elvish": "echo '@'$pwd", "nushell": 'print $"@($env.PWD)"', "powershell": 'Write-Output "@$PWD"', "xonsh": 'print("@" + $PWD)'}
     # What changes the directory, and what each of its lines needs after it.
     z, zi, visit, after = "z", "zi", "cd '{}'", ""
@@ -245,20 +253,25 @@ def in_shell(box, name, program):
         argv, stdin, start, after = [program, "-NoProfile", "-NonInteractive", "-Command"], False, f"Invoke-Expression (Get-Content -Raw {tmp})", "$null = prompt"
     if name == "xonsh": argv, stdin, start = [program, "--no-rc", "-c"], False, f"execx(open('{tmp}').read(), 'exec', __xonsh__.ctx, filename='zoxblood')"
     steps = [visit.format(f"{f}/brsync"), visit.format(f"{f}/with space"), visit.format("/"), f"{z} brsync", "@", f"{z} wi spa", "@", f"{z} -", "@", f"{zi} brsync", "@"]
-    if name == "nushell": steps.insert(8, "")
+    # There's no fzf to choose with.
+    if WINDOWS: steps = steps[:-2]
+    # The PowerShell that comes with Windows has no `cd -`.
+    old = name == "powershell" and "WindowsPowerShell" in program
+    if old: steps = steps[:-2]
     code = "\n".join([start] + [line for step in steps for line in (say.get(name, 'echo "@$PWD"') if step == "@" else step, after) if line]) + "\n"
     if name == "tcsh":
         with open(tmp + ".in", "w") as file: file.write(code)
         code = tmp + ".in"
     data = f"in-{name}-{os.path.basename(program)}"
     env = {**box.env, "_ZO_DATA_DIR": f"{box.root}/{data}", "_ZO_DOCTOR": "0", "XDG_CONFIG_HOME": box.root, "XDG_DATA_HOME": box.root, "XONSH_DATA_DIR": box.root}
-    p = subprocess.run(argv + ([] if stdin else [code]), input=code if stdin else None, env=env, cwd=box.root, capture_output=True, text=True, timeout=90)
+    if WINDOWS: env = {**box.env, "_ZO_DATA_DIR": f"{box.root}/{data}"}
+    p = subprocess.run(argv + ([] if stdin else [code]), input=code if stdin else None, env=env, cwd=box.root, capture_output=True, encoding="utf-8", timeout=90)
     # A prompt may stand before the answer.
-    went = [line[line.index("@/") + 1:] for line in p.stdout.splitlines() if "@/" in line and "echo" not in line]
-    want = [f"{f}/brsync", f"{f}/with space", f"{f}/brsync", f"{f}/brsync"]
+    went = [line[line.index("@" + f) + 1:] for line in p.stdout.splitlines() if "@" + f in line and "echo" not in line]
+    want = [os.path.join(f, d) for d in ("brsync", "with space", "brsync", "brsync")][: 2 if old else 3 if WINDOWS else 4]
     check(f"a session in {name} ({program})", went == want, f"  {went}\n  {p.stdout[-1500:]}\n  {p.stderr[-1500:]}")
     known = box.database(data) if os.path.exists(f"{box.root}/{data}/db.txt") else ""
-    check(f"visits in {name} ({program})", f"\t{f}/with space\n" in known and f"\t{f}/brsync\n" in known, known)
+    check(f"visits in {name} ({program})", all(f"\t{os.path.join(f, d)}\n" in known for d in ("with space", "brsync")), known)
 
 
 def in_shells(box):
@@ -330,8 +343,13 @@ def main():
             editing(box, ours, o.zoxide)
         else: print("skipped: no zoxide to compare with")
         at_once(box, ours)
-        file_details(box, ours)
         an_older_zoxide(box, ours, o.zoxide)
+        if WINDOWS:
+            for d in ("f/brsync", "f/with space"): os.makedirs(f"{box.root}/{d}")
+            shutil.copy(ours, box.root + "/bin/zoxblood.exe")
+            for program in ("pwsh", "powershell"): in_shell(box, "powershell", shutil.which(program))
+            return finish()
+        file_details(box, ours)
         choosing(box, ours)
         os.symlink(ours, box.root + "/bin/zoxblood")
         for d in ("f/brsync", "f/brsync-old", "f/carmine/src", "f/with space"): os.makedirs(f"{box.root}/{d}")
@@ -340,6 +358,10 @@ def main():
             in_fish(box, ours, fish)
             completions(fish)
         else: print("skipped: no fish")
+    finish()
+
+
+def finish():
     print(f"{check.passed} passed, {check.failed} failed")
     sys.exit(check.failed > 0)
 

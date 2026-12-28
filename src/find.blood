@@ -3,10 +3,13 @@ namespace zoxblood
 
 /// What the user typed, in lower case.
 pub struct Keywords {
-    priv words: Vec<str>
+    priv words: Vec<str>,
+    priv flavor: std.path.PathFlavor,
 }
 
-pub fn Keywords.new(typed: [str]) -> Keywords { Keywords { words: [fold(word) for word in typed] } }
+pub fn Keywords.new(typed: [str]) -> Keywords { Keywords.for_system(std.path.host_flavor(), typed) }
+
+pub fn Keywords.for_system(flavor: std.path.PathFlavor, typed: [str]) -> Keywords { Keywords { words: [fold(word) for word in typed], flavor } }
 
 pub fn Keywords.is_empty(k: Keywords) -> bool { k.words.is_empty() }
 
@@ -19,7 +22,7 @@ pub fn Keywords.match(k: Keywords, path: str) -> bool {
     let i = k.words.len() - 1
     let .Some(at) = last_place(text, k.words[i], text.len()) else { return false }
     let after = at + k.words[i].len()
-    if text.find_byte_in(after, text.len(), '/') < text.len() { return false }
+    for i in after..text.len() { if is_sep(k.flavor, text.byte(i)) { return false } }
     while i > 0 {
         i -= 1
         let .Some(before) = last_place(text, k.words[i], at) else { return false }
@@ -41,20 +44,20 @@ pub fn Keywords.names(k: Keywords, path: str) -> bool {
     let text = fold(path)
     if word.is_empty() || !text.ends_with(word) { return false }
     let at = text.len() - word.len()
-    word.byte(0) == '/' || (at > 0 && text.byte(at - 1) == '/')
+    is_sep(k.flavor, word.byte(0)) || (at > 0 && is_sep(k.flavor, text.byte(at - 1)))
 }
 
 /// The keywords as names of components.
 pub fn Keywords.parts(k: Keywords) -> Vec<str> {
     let words: Vec<str> = []
-    for word in k.words { words.append_move(parts(word)) }
+    for word in k.words { words.append_move(parts(k.flavor, word)) }
     words
 }
 
 /// How far `path` is from the keywords if they were mistyped or shortened. Lower is closer.
 /// `.None` if it's not worth a guess.
 pub fn Keywords.distance(k: Keywords, path: str) -> Option<u64> {
-    let names = parts(fold(path))
+    let names = parts(k.flavor, fold(path))
     let words = k.parts()
     if words.is_empty() { return .None }
     let total: u64 = 0
@@ -75,7 +78,16 @@ pub fn Keywords.distance(k: Keywords, path: str) -> Option<u64> {
     .Some(total)
 }
 
-priv fn parts(path: str) -> Vec<str> { path.split("/").filter { part => !part.is_empty() } }
+priv fn parts(flavor: std.path.PathFlavor, path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..=path.len() {
+        if i < path.len() && !is_sep(flavor, path.byte(i)) { continue }
+        if i > from { out.push(path[from..i].clone()) }
+        from = i + 1
+    }
+    out
+}
 
 /// What letters that were left out cost: more than any slip.
 priv const SHORTENED: u64 = 10

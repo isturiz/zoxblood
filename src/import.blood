@@ -21,7 +21,7 @@ pub struct Imported {
 
 /// Takes `d` if its path is from the root. Others could be anywhere.
 priv fn take(mut found: Imported, move d: Dir) {
-    if std.path.is_abs(d.path) {
+    if is_full(d.path) {
         found.dirs.push(d)
     } else {
         found.problems.push("skipping relative path: ${std.text.fmt_quoted(d.path)}")
@@ -79,7 +79,7 @@ priv fn set_path(name: str) -> Option<str> needs { std.sys.Env } fails { Fault }
 
 priv fn in_home(path: str) -> str needs { std.sys.Env } fails { Fault } {
     let .Some(home) = std.sys.home_dir() else { fail Fault { message: "could not find home directory" } }
-    std.path.join(home, path)
+    join(home, path)
 }
 
 priv fn from_home(name: str, file: str) -> str needs { std.sys.Env } fails { Fault } {
@@ -88,7 +88,11 @@ priv fn from_home(name: str, file: str) -> str needs { std.sys.Env } fails { Fau
 
 priv fn autojump_file() -> str needs { std.sys.Env } fails { Fault } {
     if std.os.target() is .MacOs { return in_home("Library/autojump/autojump.txt")? }
-    if setting("XDG_DATA_HOME")? is .Some(base) { return std.path.join(base, "autojump/autojump.txt") }
+    if std.os.target() is .Windows {
+        let .Some(base) = setting("APPDATA")? else { fail Fault { message: "%APPDATA% is not set" } }
+        return join(base, "autojump\\autojump.txt")
+    }
+    if setting("XDG_DATA_HOME")? is .Some(base) { return join(base, "autojump/autojump.txt") }
     in_home(".local/share/autojump/autojump.txt")?
 }
 
@@ -96,9 +100,9 @@ priv fn autojump_file() -> str needs { std.sys.Env } fails { Fault } {
 priv fn z_lua_file() -> str needs { std.sys.Env, std.sys.Fs } fails { Fault } {
     let usual = in_home(".zlua")?
     // Under Cygwin the variable can have a path that only Windows knows.
-    if set_path("_ZL_DATA")? is .Some(path) && !std.path.has_win_prefix(path) { usual = path }
+    if set_path("_ZL_DATA")? is .Some(path) && (std.os.target() is .Windows || !std.path.has_win_prefix(path)) { usual = path }
     if std.sys.Fs.exists(usual) ?? true { return usual }
-    let in_fish = if set_path("XDG_DATA_HOME")? is .Some(base) { std.path.join(base, "zlua/zlua.txt") } else { in_home(".local/share/zlua/zlua.txt")? }
+    let in_fish = if set_path("XDG_DATA_HOME")? is .Some(base) { join(base, "zlua/zlua.txt") } else { in_home(".local/share/zlua/zlua.txt")? }
     if std.sys.Fs.exists(in_fish) ?? true { in_fish } else { usual }
 }
 

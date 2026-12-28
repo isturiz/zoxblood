@@ -44,7 +44,7 @@ pub fn find(dirs: [Dir], s: Search, globs: [Glob], limit: u64) -> Found needs { 
     let candidates: Vec<Candidate> = []
     for i in 0..dirs.len() {
         let path: view str = dirs[i].path
-        if !s.keywords.match(path) || !is_in(path, s.base_dir) { continue }
+        if !s.keywords.match(path) || !is_below(path, s.base_dir) { continue }
         candidates.push(Candidate { place: i, named: !s.strict && s.keywords.names(path), score: dirs[i].score(s.now) })
     }
     candidates.sort_by({ a, b => better(a, b) })
@@ -56,7 +56,7 @@ pub fn guess(dirs: [Dir], s: Search, globs: [Glob], limit: u64) -> Found needs {
     let candidates: Vec<(u64, Candidate)> = []
     for i in 0..dirs.len() {
         let path: view str = dirs[i].path
-        if !is_in(path, s.base_dir) { continue }
+        if !is_below(path, s.base_dir) { continue }
         let .Some(far) = s.keywords.distance(path) else { continue }
         candidates.push((far, Candidate { place: i, named: false, score: dirs[i].score(s.now) }))
     }
@@ -95,10 +95,9 @@ priv fn still_there(path: str, resolved: bool) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.lstat(path)?.kind is .Dir } catch { std.sys.IoError { .. } => false }
 }
 
-priv fn is_in(path: str, base: Option<str>) -> bool {
+priv fn is_below(path: str, base: Option<str>) -> bool {
     let .Some(dir) = base else { return true }
-    if dir == "/" { return true }
-    path.starts_with(dir) && (path.len() == dir.len() || path.byte(dir.len()) == '/')
+    is_in(std.path.host_flavor(), path, dir)
 }
 
 /// The directory below `from` that the keywords lead to, one level for each.
@@ -114,11 +113,11 @@ pub fn below(from: str, k: Keywords) -> Option<str> needs { std.sys.Fs } {
             let rank: u64 = if name == word { 0 } else if name.starts_with(word) { 1 } else if name.contains(word) { 2 } else { continue }
             // Of two that are as good, the shorter name has less that wasn't typed.
             if best is .Some(b) && (b.0, b.1.len()) <= (rank, e.name.len()) { continue }
-            if e.kind is .Symlink && !is_dir(std.path.join(at, e.name)) { continue }
+            if e.kind is .Symlink && !is_dir(join(at, e.name)) { continue }
             best = .Some((rank, e.name.clone()))
         }
         let .Some(b) = best else { return .None }
-        at = std.path.join(at, b.1)
+        at = join(at, b.1)
     }
     .Some(at)
 }

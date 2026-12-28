@@ -1,0 +1,26 @@
+namespace zoxblood
+
+test "a path is found from where the program runs" {
+    assert resolve_from(.Posix, "/w/a", "../b/./c/") == "/w/b/c" && resolve_from(.Posix, "", "/x/../y") == "/y"
+    assert resolve_from(.Windows, "C:\\w\\a", "..\\b/c") == "C:\\w\\b\\c"
+    assert resolve_from(.Windows, "", "D:/x/../y") == "D:\\y"
+    // From the root of the drive, and from where the program is on it.
+    assert resolve_from(.Windows, "C:\\w\\a", "\\x") == "C:\\x"
+    assert resolve_from(.Windows, "C:\\w\\a", "c:x") == "C:\\w\\a\\x" && resolve_from(.Windows, "C:\\w\\a", "C:") == "C:\\w\\a"
+    assert resolve_from(.Windows, "C:\\w\\a", "D:x") == "D:\\x"
+}
+
+test "a directory is in another by whole names" {
+    assert is_in(.Posix, "/w/a", "/w") && is_in(.Posix, "/w", "/w") && is_in(.Posix, "/w", "/")
+    assert !is_in(.Posix, "/wide", "/w") && !is_in(.Posix, "/w\\a", "/w")
+    assert is_in(.Windows, "C:\\w\\a", "C:\\w") && is_in(.Windows, "C:\\w", "C:\\") && !is_in(.Windows, "C:\\wide", "C:\\w")
+}
+
+test "keywords and globs know both slashes on Windows" {
+    let k = Keywords.for_system(.Windows, ["foo"])
+    assert k.match("C:\\w\\Foo") && k.names("C:\\w\\Foo") && !k.match("C:\\foo\\bar") && !k.names("C:\\w\\xfoo")
+    assert Keywords.for_system(.Windows, ["brysnc"]).distance("C:\\w\\brsync") == .Some(2)
+    assert Keywords.for_system(.Posix, ["foo"]).match("/foo\\bar")
+    assert Glob.for_system(.Windows, "C:/w/**/x*")?.matches("C:\\w\\a\\b\\xy")
+    assert Glob.for_system(.Windows, "C:\\w\\**")?.matches("C:\\w\\a") && !Glob.for_system(.Posix, "/w/x")?.matches("/w\\x")
+}

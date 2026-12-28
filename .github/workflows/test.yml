@@ -40,3 +40,24 @@ jobs:
       - run: blood test
       - run: blood build --release zoxblood.main -o build/zoxblood
       - run: python3 tests/integration.py --zoxide "$RUNNER_TEMP/zoxide/zoxide"
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: 1
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+      - name: Install Blood
+        run: |
+          Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1 -OutFile $env:RUNNER_TEMP/install.ps1
+          & $env:RUNNER_TEMP/install.ps1 -Version 0.0.25
+          "$env:LOCALAPPDATA/Programs/Blood/bin" >> $env:GITHUB_PATH
+      - name: Install zoxide
+        run: |
+          Invoke-WebRequest https://github.com/ajeetdsouza/zoxide/releases/download/v0.11.0/zoxide-0.11.0-x86_64-pc-windows-msvc.zip -OutFile $env:RUNNER_TEMP/zoxide.zip
+          Expand-Archive $env:RUNNER_TEMP/zoxide.zip $env:RUNNER_TEMP/zoxide
+      - run: blood test
+      - run: blood build --release zoxblood.main -o build/zoxblood.exe
+      - run: python tests/integration.py build/zoxblood.exe --zoxide $env:RUNNER_TEMP/zoxide/zoxide.exe
