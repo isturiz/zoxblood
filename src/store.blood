@@ -11,7 +11,7 @@ pub struct Store {
 pub fn Store.open() -> Store needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Fault } {
     let path = join(data_dir()?, "db.txt")
     // A symlink stays; what it leads to is replaced.
-    let store = Store { path: std.sys.Fs.resolve(path) ?? path }
+    let store = Store { path: real_path(path) ?? path }
     let old = join(old_data_dir()?, "db.zo")
     if !(std.sys.Fs.exists(store.path) ?? true) && (std.sys.Fs.exists(old) ?? false) { store.convert(old)? }
     store
