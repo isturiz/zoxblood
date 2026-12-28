@@ -46,6 +46,10 @@ Then add it to your shell's configuration, at the end:
 `--cmd`, `--hook` and `--no-cmd` do what they do in zoxide, and so do its
 environment variables.
 
+The manual is in `man`, and completions for the `zoxblood` command itself in
+`contrib/completions`. `init.fish` and `zoxblood.plugin.zsh` are for plugin
+managers.
+
 If you come from another tool, `zoxblood import` takes over the history of
 atuin, autojump, fasd, z, z.lua or zsh-z. `zoxblood edit` changes the scores of
 directories, or forgets them, in a screen made with fzf.

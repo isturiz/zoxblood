@@ -275,6 +275,16 @@ def in_shells(box):
     os.remove(box.root + "/bin/fzf")
 
 
+def completions(fish):
+    """The options that `--help` names are the ones that fish completes."""
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+    for command in ("add", "edit", "import", "init", "query", "remove"):
+        out = subprocess.run([fish, "--no-config", "-c", f"source {here}/contrib/completions/zoxblood.fish; complete -C 'zoxblood {command} --'"], capture_output=True, text=True).stdout
+        ours = subprocess.run([os.path.join(here, "build/zoxblood"), command, "--help"], capture_output=True, text=True).stdout
+        have, want = set(re.findall(r"^--[a-z-]+", out, re.M)), set(re.findall(r"--[a-z-]+", ours)) - {"--help-all"}
+        check(f"completions of {command}", want <= have, f"  {have}\n  {want}")
+
+
 def in_fish(box, ours, fish):
 
     def session(script, init="zoxblood init fish | source", options=(), **env):
@@ -326,7 +336,9 @@ def main():
         os.symlink(ours, box.root + "/bin/zoxblood")
         for d in ("f/brsync", "f/brsync-old", "f/carmine/src", "f/with space"): os.makedirs(f"{box.root}/{d}")
         in_shells(box)
-        if fish: in_fish(box, ours, fish)
+        if fish:
+            in_fish(box, ours, fish)
+            completions(fish)
         else: print("skipped: no fish")
     print(f"{check.passed} passed, {check.failed} failed")
     sys.exit(check.failed > 0)
