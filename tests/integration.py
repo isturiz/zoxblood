@@ -220,9 +220,62 @@ def choosing(box, ours):
     check("no fzf", "could not find fzf" in box.run(ours, "query", "-i", data="pick")[2])
 
 
+def in_shell(box, name, program):
+    """A session in a shell: visits, z with one and more keywords, z - and zi."""
+    f, tmp = f"{box.root}/f", f"{box.root}/script"
+    init = box.run(box.root + "/bin/zoxblood", "init", name, *(["--hook", "prompt"] if name == "posix" else []))[1]
+    with open(tmp, "w") as file: file.write(init)
+    say = {"tcsh": 'echo "@$cwd"', "elvish": "echo '@'$pwd", "nushell": 'print $"@($env.PWD)"', "powershell": 'Write-Output "@$PWD"', "xonsh": 'print("@" + $PWD)'}
+    # What changes the directory, and what each of its lines needs after it.
+    z, zi, visit, after = "z", "zi", "cd '{}'", ""
+    argv, stdin, start = [program, "-i"], True, {"tcsh": f"source {tmp}"}.get(name, f". {tmp}")
+    if name == "bash": argv = [program, "--norc", "--noprofile", "-i"]
+    if name == "zsh": argv = [program, "-f", "-i"]
+    if name == "tcsh":
+        # Its aliases with an `if` need input that can go back, and then there's no prompt for the hook.
+        argv, stdin, after = [program, "-f"], False, "__zoxblood_hook"
+    if name == "elvish":
+        # Its editor, and the names it would add, are only there at a terminal.
+        start = "\n".join(line for line in init.splitlines() if "edit:" not in line)
+        argv, stdin, z, zi = [program, "-norc", "-c"], False, "__zoxblood_z", "__zoxblood_zi"
+    if name == "nushell":
+        # Hooks only run at its prompt.
+        argv, stdin, start, visit = [program, "--no-config-file", "-c"], False, f"source {tmp}", "cd '{0}'; ^zoxblood add '{0}'"
+    if name == "powershell":
+        argv, stdin, start, after = [program, "-NoProfile", "-NonInteractive", "-Command"], False, f"Invoke-Expression (Get-Content -Raw {tmp})", "$null = prompt"
+    if name == "xonsh": argv, stdin, start = [program, "--no-rc", "-c"], False, f"execx(open('{tmp}').read(), 'exec', __xonsh__.ctx, filename='zoxblood')"
+    steps = [visit.format(f"{f}/brsync"), visit.format(f"{f}/with space"), visit.format("/"), f"{z} brsync", "@", f"{z} wi spa", "@", f"{z} -", "@", f"{zi} brsync", "@"]
+    if name == "nushell": steps.insert(8, "")
+    code = "\n".join([start] + [line for step in steps for line in (say.get(name, 'echo "@$PWD"') if step == "@" else step, after) if line]) + "\n"
+    if name == "tcsh":
+        with open(tmp + ".in", "w") as file: file.write(code)
+        code = tmp + ".in"
+    data = f"in-{name}-{os.path.basename(program)}"
+    env = {**box.env, "_ZO_DATA_DIR": f"{box.root}/{data}", "_ZO_DOCTOR": "0", "XDG_CONFIG_HOME": box.root, "XDG_DATA_HOME": box.root, "XONSH_DATA_DIR": box.root}
+    p = subprocess.run(argv + ([] if stdin else [code]), input=code if stdin else None, env=env, cwd=box.root, capture_output=True, text=True, timeout=90)
+    # A prompt may stand before the answer.
+    went = [line[line.index("@/") + 1:] for line in p.stdout.splitlines() if "@/" in line and "echo" not in line]
+    want = [f"{f}/brsync", f"{f}/with space", f"{f}/brsync", f"{f}/brsync"]
+    check(f"a session in {name} ({program})", went == want, f"  {went}\n  {p.stdout[-1500:]}\n  {p.stderr[-1500:]}")
+    known = box.database(data) if os.path.exists(f"{box.root}/{data}/db.txt") else ""
+    check(f"visits in {name} ({program})", f"\t{f}/with space\n" in known and f"\t{f}/brsync\n" in known, known)
+
+
+def in_shells(box):
+    fake_program(box, "fzf", "tr '\\0' '\\n' | head -n 1")
+    for name, programs in {"bash": ["bash"], "zsh": ["zsh"], "posix": ["dash", "ksh", "busybox"], "tcsh": ["tcsh"], "elvish": ["elvish"],
+                           "nushell": ["nu"], "powershell": ["pwsh"], "xonsh": ["xonsh"]}.items():
+        for program in programs:
+            found = shutil.which(program)
+            if program == "busybox" and found:
+                os.symlink(found, box.root + "/bin/ash")
+                found = box.root + "/bin/ash"
+            if found: in_shell(box, name, found)
+            else: print(f"skipped: no {program}")
+    os.remove(box.root + "/bin/fzf")
+
+
 def in_fish(box, ours, fish):
-    os.symlink(os.path.abspath(ours), box.root + "/bin/zoxblood")
-    for d in ("f/brsync", "f/brsync-old", "f/carmine/src", "f/with space"): os.makedirs(f"{box.root}/{d}")
 
     def session(script, init="zoxblood init fish | source", options=(), **env):
         code = f"{init}\ncd {box.root}/f\n{script}"
@@ -270,6 +323,9 @@ def main():
         file_details(box, ours)
         an_older_zoxide(box, ours, o.zoxide)
         choosing(box, ours)
+        os.symlink(ours, box.root + "/bin/zoxblood")
+        for d in ("f/brsync", "f/brsync-old", "f/carmine/src", "f/with space"): os.makedirs(f"{box.root}/{d}")
+        in_shells(box)
         if fish: in_fish(box, ours, fish)
         else: print("skipped: no fish")
     print(f"{check.passed} passed, {check.failed} failed")
