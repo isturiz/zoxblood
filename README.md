@@ -3,6 +3,10 @@
 The smarter `cd` you know from [zoxide](https://github.com/ajeetdsouza/zoxide),
 written in [Blood](https://github.com/anomalyco/blood).
 
+[![Three queries, each a red block that falls onto the path it matches: foo skips foobar for foo, brysnc finds brsync, and src lib finds a directory never visited.](docs/intro.gif)](docs/intro.mp4)
+
+<sub>[Watch it with sound](docs/intro.mp4). Made with [Bloodshot](https://github.com/anomalyco/bloodshot).</sub>
+
 > [!WARNING]
 > Early development. Blood itself is pre-alpha.
 
