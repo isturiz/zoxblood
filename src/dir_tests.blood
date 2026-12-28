@@ -1,0 +1,52 @@
+namespace zoxblood
+
+priv fn problem(text: str) -> str {
+    try {
+        let _ = read_dirs(text)?
+        "none"
+    } catch {
+        Fault { message } => message.clone(),
+    }
+}
+
+test "a file comes back as it was" {
+    let text = "0946684800\t0000002.00\t/foo/bar\n1798449600\t0000012.35\t/with space/żółw\n"
+    let dirs = read_dirs(text)?
+    assert dirs.len() == 2
+    assert dirs[0] == Dir { path: "/foo/bar", rank: 2.0, last_accessed: 946684800 }
+    assert write_dirs(dirs) == text
+}
+
+test "blank lines, a byte order mark and other line endings are fine" {
+    let dirs = read_dirs("\u{FEFF}  1 2.5   /a b \r\n\n \t\n5\t1\t/c")?
+    assert dirs.len() == 2
+    assert dirs[0] == Dir { path: "/a b ", rank: 2.5, last_accessed: 1 }
+    assert dirs[1].path == "/c"
+}
+
+test "a bad line says where and why" {
+    assert problem("1\t1\t/a\nx\t1\t/b\n") == "line 2: could not parse timestamp: x"
+    assert problem("1\tx\t/a\n") == "line 1: could not parse rank: x"
+    assert problem("1\tNaN\t/a\n") == "line 1: could not parse rank: NaN"
+    assert problem("1\t1\n") == "line 1: expected: <timestamp> <rank> <path>"
+    let many = problem("x\n".repeat(10))
+    assert many.ends_with("... and 2 more")
+}
+
+test "a rank stays within what the file can hold" {
+    let line = write_dirs([Dir { path: "/a", rank: 1e12, last_accessed: 1 }, Dir { path: "/b", rank: 0.0, last_accessed: 1 }])
+    assert line == "0000000001\t9999999.99\t/a\n0000000001\t0000000.01\t/b\n"
+}
+
+test "a recent visit counts more" {
+    let now: u64 = 1_000_000_000
+    let d = Dir { path: "/a", rank: 1.0, last_accessed: now }
+    assert d.score(now) == 4.0
+    assert d.score(now + HOUR) == 2.0
+    assert d.score(now + DAY) == 0.5
+    assert d.score(now + WEEK) == 0.25
+    // The clock went back.
+    assert d.score(now - 5) == 4.0
+    assert show_score(12.34) == "  12.3"
+    assert show_score(123456.0) == "9999.0"
+}

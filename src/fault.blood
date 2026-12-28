@@ -1,0 +1,12 @@
+namespace zoxblood
+
+/// Why a command failed, in the words the user sees.
+@derive(Eq, Show)
+pub struct Fault {
+    pub message: str
+}
+
+/// `what` failed on a file, for the reason the system gave.
+priv fn Fault.io(what: str, e: std.sys.IoError) -> Fault {
+    Fault { message: "$what: ${std.sys.IoKind.message(e.kind)}" }
+}
