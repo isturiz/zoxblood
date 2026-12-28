@@ -44,19 +44,28 @@ priv fn contents(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Faul
 priv fn unparsable(path: str, e: Fault) -> Fault { Fault { message: "could not parse the database: $path\n${e.message}" } }
 
 /// Replaces the file in one step, with the permissions it had.
+///
+/// The new contents reach the disk before the new name does, so a crash leaves one file or the
+/// other, whole. It may undo the last visits, which isn't worth making every `cd` wait.
 pub fn Store.write(s: Store, dirs: [Dir]) needs { std.sys.Fs } fails { Fault } {
     let bits: u32 = try { std.sys.Fs.stat(s.path)?.mode.to_u32() & 0o777 } catch { std.sys.IoError { .. } => 0 }
     try {
-        let file = std.sys.AtomicFile.create(s.path, if bits == 0 { 0o644 } else { bits })?
+        let (temp, fd) = std.sys.AtomicFile.create(s.path, if bits == 0 { 0o644 } else { bits })?.into_parts()
         let problem: Option<std.sys.IoError> = try {
-            file.write_all(write_dirs(dirs))?
+            std.sys.Fs.write_all(fd, write_dirs(dirs))?
+            std.sys.Fs.sync(fd, .Ordered)?
             .None
         } catch { e => .Some(e) }
-        if problem is .Some(e) {
-            std.sys.AtomicFile.abort(move file)
-            fail e.clone()
+        std.sys.Fs.close_quiet(move fd)
+        try {
+            if problem is .Some(e) { fail e.clone() }
+            std.sys.Fs.rename_os(temp, std.path.OsPath.from_str(s.path))?
+        } catch {
+            e => {
+                std.sys.Fs.remove_os(temp) ?? ()
+                fail e
+            },
         }
-        std.sys.AtomicFile.commit_durable(move file, .Ordered)?
     } catch {
         e => fail io_fault("could not write the database: ${s.path}", e),
     }

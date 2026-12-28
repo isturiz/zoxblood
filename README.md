@@ -7,13 +7,33 @@ written in [Blood](https://github.com/anomalyco/blood).
 > Early development. Blood itself is pre-alpha.
 
 ```sh
-zoxblood add ~/work/brsync      # count a visit
-zoxblood query brsync           # the best match
-zoxblood query --list --score   # all of them
-zoxblood remove ~/work/brsync
+z brsync        # go to the directory you use most that's called brsync
+z work brs      # one with "work" in its path and "brs" in its name
+z ..            # paths work too, and so does z -
+zi brs          # choose with fzf
 ```
 
-It reads and writes zoxide's database, so both can be used side by side.
+It reads and writes zoxide's database, so your history is there from the first
+moment and both can be used side by side.
+
+## Set up
+
+Build it with [Blood](https://github.com/anomalyco/blood) 0.0.25, and put
+`build/zoxblood` in your `PATH`:
+
+```sh
+blood build --release zoxblood.main -o build/zoxblood
+```
+
+Then add this to `~/.config/fish/config.fish`:
+
+```fish
+zoxblood init fish | source
+```
+
+`--cmd`, `--hook` and `--no-cmd` do what they do in zoxide, and so do its
+environment variables. fish is the only shell it sets up. There's no `edit` or
+`import`.
 
 ## What differs from zoxide
 
@@ -29,13 +49,25 @@ It reads and writes zoxide's database, so both can be used side by side.
 
 `_ZB_STRICT=1` turns the first three off.
 
-## Build
+## Speed
 
-With [Blood](https://github.com/anomalyco/blood) 0.0.25:
+Medians of 200 runs each on an Apple M5 Pro, against zoxide 0.11.0 from Homebrew:
 
-```sh
-blood build --release zoxblood.main -o build/zoxblood
-```
+| Command | Directories | zoxide | zoxblood |
+|---|---:|---:|---:|
+| `add` | 100 | 5.9 ms | 3.0 ms |
+| `query` | 100 | 5.8 ms | 2.1 ms |
+| `query --list` | 100 | 6.3 ms | 2.4 ms |
+| `add` | 10,000 | 8.4 ms | 5.2 ms |
+| `query` | 10,000 | 9.0 ms | 4.2 ms |
+| `query --list` | 10,000 | 11.3 ms | 5.5 ms |
+
+Most of the difference is in saving. zoxide saves after every query, and waits
+until the disk has it for good. zoxblood only makes sure that a crash can't leave
+a damaged file, though it may undo the last visits.
+
+It takes more memory, up to 8.9 MiB where zoxide takes 5.3, and the program is
+1.15 MB instead of 1.02. `tests/bench.py` measures all of this.
 
 zoxblood is an independent port. It isn't affiliated with zoxide or its author.
 
