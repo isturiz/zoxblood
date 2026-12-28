@@ -22,18 +22,32 @@ moment and both can be used side by side.
 
 ## Set up
 
-It runs on macOS, Linux and Windows, and `zi` needs
-[fzf](https://github.com/junegunn/fzf).
+Download it from the [latest release](https://github.com/isturiz/zoxblood/releases/latest)
+and put it in a directory of your `PATH`, such as `~/.local/bin`:
 
-Build it with [Blood](https://github.com/anomalyco/blood) 0.0.25, and put
-`build/zoxblood` in your `PATH`:
+```sh
+mkdir -p ~/.local/bin
+curl -fsSL https://github.com/isturiz/zoxblood/releases/latest/download/zoxblood-aarch64-apple-darwin.tar.gz | tar -xz -C ~/.local/bin zoxblood
+```
+
+| System | File |
+|---|---|
+| macOS 15 or later, Apple silicon | `zoxblood-aarch64-apple-darwin.tar.gz` |
+| macOS 15 or later, Intel | `zoxblood-x86_64-apple-darwin.tar.gz` |
+| Linux, ARM | `zoxblood-aarch64-unknown-linux-musl.tar.gz` |
+| Linux, x86-64 | `zoxblood-x86_64-unknown-linux-musl.tar.gz` |
+| Windows, x86-64 | `zoxblood-x86_64-pc-windows-msvc.zip` |
+
+Or build it with [Blood](https://github.com/anomalyco/blood) 0.0.25. On Windows
+that's `-o build/zoxblood.exe`:
 
 ```sh
 blood build --release --lto full --opt s zoxblood.main -o build/zoxblood
 ```
 
-On Windows that's `-o build/zoxblood.exe`. Then add it to your shell's
-configuration, at the end:
+`zi` needs [fzf](https://github.com/junegunn/fzf).
+
+Then add it to your shell's configuration, at the end:
 
 | Shell | File | Line |
 |---|---|---|

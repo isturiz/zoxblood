@@ -1,0 +1,122 @@
+# Builds and tests the programs of a release, and leaves them in a draft. Run by hand it only
+# builds and tests them.
+name: release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BLOOD: 0.0.25
+  ZOXIDE: 0.11.0
+  # For any x86-64, not only recent ones.
+  BLOOD_CPU: generic
+
+jobs:
+  # Static programs, which run on any distribution.
+  linux:
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-musl }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: STATIC=1 tests/linux.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.target }}
+          path: build/linux/zoxblood
+          if-no-files-found: error
+
+  macos:
+    strategy:
+      matrix:
+        include:
+          - { blood: macos-arm64, target: aarch64-apple-darwin }
+          - { blood: macos-x64, target: x86_64-apple-darwin }
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version "$BLOOD"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Install zoxide and shells
+        run: |
+          brew install --quiet fish elvish nushell
+          mkdir "$RUNNER_TEMP/zoxide"
+          curl -fsSL "https://github.com/ajeetdsouza/zoxide/releases/download/v$ZOXIDE/zoxide-$ZOXIDE-aarch64-apple-darwin.tar.gz" | tar -xz -C "$RUNNER_TEMP/zoxide"
+      - run: blood build --release --lto full --opt s --target ${{ matrix.blood }} zoxblood.main -o build/zoxblood
+      - run: python3 tests/integration.py --zoxide "$RUNNER_TEMP/zoxide/zoxide"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.target }}
+          path: build/zoxblood
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: 1
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        run: |
+          Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1 -OutFile $env:RUNNER_TEMP/install.ps1
+          & $env:RUNNER_TEMP/install.ps1 -Version $env:BLOOD
+          "$env:LOCALAPPDATA/Programs/Blood/bin" >> $env:GITHUB_PATH
+      - name: Install zoxide
+        run: |
+          Invoke-WebRequest "https://github.com/ajeetdsouza/zoxide/releases/download/v$env:ZOXIDE/zoxide-$env:ZOXIDE-x86_64-pc-windows-msvc.zip" -OutFile $env:RUNNER_TEMP/zoxide.zip
+          Expand-Archive $env:RUNNER_TEMP/zoxide.zip $env:RUNNER_TEMP/zoxide
+      - run: blood build --release --lto full --opt s zoxblood.main -o build/zoxblood.exe
+      - run: python tests/integration.py build/zoxblood.exe --zoxide $env:RUNNER_TEMP/zoxide/zoxide.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: x86_64-pc-windows-msvc
+          path: build/zoxblood.exe
+          if-no-files-found: error
+
+  pack:
+    needs: [linux, macos, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: programs
+      - name: Pack each program with its manual and completions
+        run: |
+          chmod +x programs/*/zoxblood
+          mkdir dist
+          for dir in programs/*; do
+              cp -r README.md LICENSE man contrib/completions "$dir"
+              name="$PWD/dist/zoxblood-$(basename "$dir")"
+              if [ -e "$dir/zoxblood.exe" ]; then (cd "$dir" && zip -qr "$name.zip" *)
+              else tar -C "$dir" --owner=0 --group=0 -czf "$name.tar.gz" zoxblood README.md LICENSE man completions; fi
+          done
+          cd dist && sha256sum * | tee SHA256SUMS
+      - name: Check that the tag is the version of the program
+        if: github.ref_type == 'tag'
+        run: test "$(programs/x86_64-unknown-linux-musl/zoxblood --version)" = "zoxblood ${GITHUB_REF_NAME#v}"
+      - if: github.ref_type == 'tag'
+        run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" dist/*
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist
