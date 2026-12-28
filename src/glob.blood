@@ -1,0 +1,127 @@
+/// The globs of `_ZO_EXCLUDE_DIRS`, with the meaning they have in zoxide: `*` and `?` match `/`
+/// too, and `**` stands for whole components.
+namespace zoxblood
+
+priv enum Piece {
+    Byte { b: u8 },
+    /// `?`: one character.
+    One,
+    /// `*`
+    Any,
+    /// `**/`: any number of components, or everything that's left.
+    Components,
+    Class { negated: bool, ranges: Vec<(std.text.Char, std.text.Char)> },
+}
+
+pub struct Glob {
+    priv pieces: Vec<Piece>
+}
+
+/// The glob that only matches `text`.
+pub fn Glob.literal(text: str) -> Glob {
+    let bytes: [u8] = text
+    Glob { pieces: [Piece.Byte { b } for b in bytes] }
+}
+
+pub fn Glob.parse(text: str) -> Glob fails { Fault } {
+    let pieces: Vec<Piece> = []
+    let i: u64 = 0
+    while i < text.len() {
+        match text.byte(i) {
+            '?' => {
+                pieces.push(.One)
+                i += 1
+            },
+            '*' => {
+                let from = i
+                while i < text.len() && text.byte(i) == '*' { i += 1 }
+                if i - from == 1 {
+                    pieces.push(.Any)
+                    continue
+                }
+                if i - from > 2 { fail bad_glob(text, "wildcards are either regular `*` or recursive `**`") }
+                if (from > 0 && text.byte(from - 1) != '/') || (i < text.len() && text.byte(i) != '/') {
+                    fail bad_glob(text, "recursive wildcards must form a single path component")
+                }
+                if i < text.len() { i += 1 }
+                pieces.push(.Components)
+            },
+            '[' => { i = parse_class(text, i, mut pieces)? },
+            b => {
+                pieces.push(.Byte { b })
+                i += 1
+            },
+        }
+    }
+    Glob { pieces }
+}
+
+priv fn bad_glob(text: str, why: str) -> Fault { Fault { message: "invalid glob in _ZO_EXCLUDE_DIRS: $text: $why" } }
+
+/// Reads the class that starts at `open` and answers where it ends.
+priv fn parse_class(text: str, open: u64, mut pieces: Vec<Piece>) -> u64 fails { Fault } {
+    let at = open + 1
+    let negated = at < text.len() && text.byte(at) == '!'
+    if negated { at += 1 }
+    let ranges: Vec<(std.text.Char, std.text.Char)> = []
+    let first = true
+    // A `]` right after the bracket is one of the characters.
+    while at < text.len() && (first || text.byte(at) != ']') {
+        first = false
+        let low = std.text.decode_char(text, at)
+        at += low.len
+        if at + 1 < text.len() && text.byte(at) == '-' && text.byte(at + 1) != ']' {
+            let high = std.text.decode_char(text, at + 1)
+            ranges.push((low.c, high.c))
+            at += 1 + high.len
+        } else {
+            ranges.push((low.c, low.c))
+        }
+    }
+    if at >= text.len() { fail bad_glob(text, "invalid range pattern") }
+    pieces.push(.Class { negated, ranges })
+    at + 1
+}
+
+/// Whether the whole of `path` matches.
+pub fn Glob.matches(g: Glob, path: str) -> bool { match_from(g.pieces, 0, path, 0) }
+
+priv fn match_from(pieces: [Piece], from: u64, path: str, start: u64) -> bool {
+    let at = start
+    for i in from..pieces.len() {
+        match pieces[i] {
+            .Any => {
+                while true {
+                    if match_from(pieces, i + 1, path, at) { return true }
+                    if at == path.len() { return false }
+                    at += std.text.decode_char(path, at).len
+                }
+            },
+            .Components => {
+                if i + 1 == pieces.len() { return true }
+                while true {
+                    if match_from(pieces, i + 1, path, at) { return true }
+                    while at < path.len() && path.byte(at) != '/' { at += 1 }
+                    if at == path.len() { return false }
+                    at += 1
+                }
+            },
+            .Byte { b } => {
+                if at == path.len() || path.byte(at) != b { return false }
+                at += 1
+            },
+            .One => {
+                if at == path.len() { return false }
+                at += std.text.decode_char(path, at).len
+            },
+            .Class { negated, ranges } => {
+                if at == path.len() { return false }
+                let found = std.text.decode_char(path, at)
+                let c = found.c
+                if ranges.any({ r => r.0 <= c && c <= r.1 }) == negated { return false }
+                at += found.len
+            },
+        }
+    }
+    at == path.len()
+}

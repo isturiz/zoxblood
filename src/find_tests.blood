@@ -1,0 +1,44 @@
+namespace zoxblood
+
+priv fn far(word: str, path: str) -> Option<u64> { Keywords.new([word.clone()]).distance(path) }
+
+priv fn finds(words: [str], path: str) -> bool { Keywords.new(words).match(path) }
+
+test "keywords match as they do in zoxide" {
+    assert finds(["fOo", "bAr"], "/foo/bar")
+    // The last one is about the last component.
+    assert finds(["ba"], "/foo/bar") && !finds(["fo"], "/foo/bar")
+    assert !finds(["foo/"], "/foo") && finds(["foo/"], "/foo/bar") && !finds(["foo/"], "/foo/bar/baz")
+    assert !finds(["foo", "/"], "/foo") && finds(["foo", "/"], "/foo/bar") && finds(["foo", "/"], "/foo/bar/baz")
+    assert finds(["/", "fo", "/", "ar"], "/foo/bar") && finds(["oo/ba"], "/foo/bar")
+    // They don't overlap.
+    assert !finds(["foo", "o", "bar"], "/foo/bar")
+    assert !finds(["/foo/", "/bar"], "/foo/bar") && finds(["/foo/", "/bar"], "/foo/baz/bar")
+    assert finds([], "/foo") && finds([""], "/foo") && finds(["ŻÓŁ"], "/żółw")
+}
+
+test "a whole name is told from a part of one" {
+    let k = Keywords.new(["Foo"])
+    assert k.names("/a/foo") && !k.names("/a/foobar") && !k.names("/a/xfoo")
+    assert Keywords.new(["a/foo"]).names("/a/foo") && Keywords.new(["/foo"]).names("/a/foo")
+    assert !Keywords.new([]).names("/a") && !Keywords.new([""]).names("/a")
+}
+
+test "slips and short forms are understood" {
+    assert far("brysnc", "/work/brsync") == .Some(2)
+    assert far("brysnc", "/work/brsync-old") == .Some(3)
+    assert far("wsp", "/me/workspace") == .Some(10)
+    assert far("sync", "/work/brsync") == .Some(0)
+    // The first letter counts, and so does the component.
+    assert far("rsp", "/me/workspace") is .None
+    assert far("brysnc", "/brsync/src") is .None
+    // Too short to have a slip.
+    assert far("sre", "/work/src") is .None
+}
+
+test "every keyword needs its component, in order" {
+    assert Keywords.new(["wrok", "brysnc"]).distance("/me/work/brsync") == .Some(4)
+    assert Keywords.new(["wrok/brysnc"]).distance("/me/work/brsync") == .Some(4)
+    assert Keywords.new(["brysnc", "wrok"]).distance("/me/work/brsync") is .None
+    assert Keywords.new(["/"]).distance("/me") is .None
+}

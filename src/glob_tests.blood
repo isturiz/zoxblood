@@ -1,0 +1,38 @@
+namespace zoxblood
+
+priv fn globs(pattern: str, path: str) -> bool fails { Fault } { Glob.parse(pattern)?.matches(path) }
+
+test "a glob matches the whole path" {
+    assert globs("/home/me", "/home/me")?
+    assert !globs("/home/me", "/home/me/x")?
+    assert globs("/home/me/private/*", "/home/me/private/a/b")?
+    assert !globs("/home/me/private/*", "/home/me/private")?
+    assert globs("*/node_modules*", "/a/node_modules/b")?
+    assert globs("/t?p", "/tmp")? && globs("/?ółw", "/żółw")?
+}
+
+test "two stars are whole components" {
+    assert globs("/a/**/b", "/a/b")? && globs("/a/**/b", "/a/x/y/b")?
+    assert !globs("/a/**/b", "/a/xb")?
+    assert globs("/a/**", "/a/b/c")? && !globs("/a/**", "/a")?
+}
+
+test "classes" {
+    assert globs("/[a-c]x", "/bx")? && !globs("/[a-c]x", "/dx")?
+    assert globs("/[!a-c]x", "/dx")? && globs("/[]]", "/]")? && globs("/[a-]", "/-")?
+}
+
+test "a literal glob has no wildcards" {
+    let g = Glob.literal("/home/[me]*")
+    assert g.matches("/home/[me]*") && !g.matches("/home/m")
+}
+
+test "globs that make no sense are refused" {
+    for bad in ["/a/***", "/a**", "/**b", "/[a", "/["] {
+        let refused = try {
+            let _ = Glob.parse(bad)?
+            false
+        } catch { Fault { .. } => true }
+        assert refused
+    }
+}

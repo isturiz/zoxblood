@@ -1,0 +1,105 @@
+/// Which directory the keywords mean.
+namespace zoxblood
+
+/// What the user typed, in lower case.
+pub struct Keywords {
+    priv words: Vec<str>
+}
+
+pub fn Keywords.new(typed: [str]) -> Keywords { Keywords { words: [fold(word) for word in typed] } }
+
+pub fn Keywords.is_empty(k: Keywords) -> bool { k.words.is_empty() }
+
+priv fn fold(text: str) -> str { if std.text.is_ascii(text) { std.text.ascii_lower_str(text) } else { std.text.lower(text) } }
+
+/// Whether `path` has the keywords in order, the last of them in its last component.
+pub fn Keywords.match(k: Keywords, path: str) -> bool {
+    if k.words.is_empty() { return true }
+    let text = fold(path)
+    let i = k.words.len() - 1
+    let .Some(at) = last_place(text, k.words[i], text.len()) else { return false }
+    let after = at + k.words[i].len()
+    if text.find_byte_in(after, text.len(), '/') < text.len() { return false }
+    while i > 0 {
+        i -= 1
+        let .Some(before) = last_place(text, k.words[i], at) else { return false }
+        at = before
+    }
+    true
+}
+
+/// Where `word` last starts in `text[..end]`.
+priv fn last_place(text: str, word: str, end: u64) -> Option<u64> {
+    if word.is_empty() { return .Some(end) }
+    try { .Some(std.text.rfind(text[..end], word)?) } catch { NotFound { .. } => .None }
+}
+
+/// Whether the last keyword is a whole name, not a part of one. For a `path` that matches.
+pub fn Keywords.names(k: Keywords, path: str) -> bool {
+    if k.words.is_empty() { return false }
+    let word: view str = k.words[k.words.len() - 1]
+    let text = fold(path)
+    if word.is_empty() || !text.ends_with(word) { return false }
+    let at = text.len() - word.len()
+    word.byte(0) == '/' || (at > 0 && text.byte(at - 1) == '/')
+}
+
+/// How far `path` is from the keywords if they were mistyped or shortened. Lower is closer.
+/// `.None` if it's not worth a guess.
+pub fn Keywords.distance(k: Keywords, path: str) -> Option<u64> {
+    let names = parts(fold(path))
+    let words: Vec<str> = []
+    for word in k.words { words.append_move(parts(word)) }
+    if words.is_empty() { return .None }
+    let total: u64 = 0
+    let left = names.len()
+    let i = words.len()
+    while i > 0 {
+        i -= 1
+        let found: Option<u64> = .None
+        while left > 0 && found is .None {
+            left -= 1
+            found = word_distance(words[i], names[left])
+            // The last keyword is about the last component.
+            if found is .None && i + 1 == words.len() { return .None }
+        }
+        let .Some(d) = found else { return .None }
+        total += d
+    }
+    .Some(total)
+}
+
+priv fn parts(path: str) -> Vec<str> { path.split("/").filter { part => !part.is_empty() } }
+
+/// What letters that were left out cost: more than any slip.
+priv const SHORTENED: u64 = 10
+
+priv fn word_distance(word: str, name: str) -> Option<u64> {
+    if name.contains(word) { return .Some(0) }
+    // Short words are a slip away from too many names.
+    let slips: u64 = if word.len() < 4 { 0 } else if word.len() < 8 { 1 } else { 2 }
+    if slips > 0 {
+        if std.text.damerau_levenshtein(word, name, slips) is .Some(d) { return .Some(2 * d) }
+        // The start of a longer name.
+        let best: Option<u64> = .None
+        for len in word.len() - slips..=word.len() + slips {
+            if len >= name.len() || !name.is_char_boundary(len) { continue }
+            if std.text.damerau_levenshtein(word, name[..len], slips) is .Some(d) {
+                if best is .Some(b) { best = .Some(std.num.min(b, d)) } else { best = .Some(d) }
+            }
+        }
+        if best is .Some(d) { return .Some(2 * d + 1) }
+    }
+    if word.len() > 1 && is_shortened(word, name) { .Some(SHORTENED) } else { .None }
+}
+
+/// Whether `word` is `name` with letters left out, but not the first: `wsp` for `workspace`.
+priv fn is_shortened(word: str, name: str) -> bool {
+    if name.is_empty() || word.byte(0) != name.byte(0) { return false }
+    let i: u64 = 0
+    let name_bytes: [u8] = name
+    for b in name_bytes {
+        if i < word.len() && word.byte(i) == b { i += 1 }
+    }
+    i == word.len()
+}
