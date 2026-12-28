@@ -281,7 +281,7 @@ def completions(fish):
     for command in ("add", "edit", "import", "init", "query", "remove"):
         out = subprocess.run([fish, "--no-config", "-c", f"source {here}/contrib/completions/zoxblood.fish; complete -C 'zoxblood {command} --'"], capture_output=True, text=True).stdout
         ours = subprocess.run([os.path.join(here, "build/zoxblood"), command, "--help"], capture_output=True, text=True).stdout
-        have, want = set(re.findall(r"^--[a-z-]+", out, re.M)), set(re.findall(r"--[a-z-]+", ours)) - {"--help-all"}
+        have, want = set(re.findall(r"^--[a-z-]+", out, re.M)), set(re.findall(r"--[a-z-]+", ours)) - {"--help-all", "--no-aliases"}  # the last is an old name
         check(f"completions of {command}", want <= have, f"  {have}\n  {want}")
 
 
