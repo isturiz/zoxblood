@@ -1,5 +1,7 @@
 # zoxblood
 
+[![BloodPkg](https://bloodpkg.org/badge/isturiz/zoxblood.svg)](https://bloodpkg.org/pkg/isturiz/zoxblood/)
+
 The smarter `cd` you know from [zoxide](https://github.com/ajeetdsouza/zoxide),
 written in [Blood](https://github.com/anomalyco/blood).
 
