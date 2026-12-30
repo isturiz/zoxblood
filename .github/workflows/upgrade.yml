@@ -1,4 +1,5 @@
-# Looks for a new version of Blood every day and opens a pull request that moves the code to it.
+# Looks for a new version of Blood every day and opens a pull request that moves the code to it. It's
+# merged when the tests pass and there's nothing to review: only the version changes.
 # To skip a version, close its pull request.
 name: upgrade
 on:
@@ -57,6 +58,7 @@ jobs:
           out="$RUNNER_TEMP/upgrade"
           mkdir "$out"
           # What it can't migrate is left to whoever reviews the pull request.
+          blood rewrite --to "$VERSION" --json > "$out/plan.json" || true
           blood rewrite --to "$VERSION" --apply 2>&1 | tee "$out/report" || echo "::warning::blood rewrite failed"
           # It leaves the version as it was when it can't finish.
           blood toolchain use "$VERSION"
@@ -78,6 +80,11 @@ jobs:
       actions: write
       contents: write
       pull-requests: write
+    outputs:
+      commit: ${{ steps.open.outputs.commit }}
+      pr: ${{ steps.open.outputs.pr }}
+      review: ${{ steps.open.outputs.review }}
+      tests: ${{ steps.open.outputs.tests }}
     env:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.migrate.outputs.version }}
@@ -89,6 +96,7 @@ jobs:
           name: upgrade
           path: ${{ runner.temp }}/upgrade
       - name: Open the pull request
+        id: open
         shell: bash
         run: |
           title="build: upgrade Blood to $VERSION"
@@ -100,9 +108,24 @@ jobs:
           # A branch without a pull request is what an earlier run left when it failed.
           git push --force origin "$BRANCH"
 
+          # The tests of a pull request that a workflow opens wait for someone to approve them. These
+          # don't, but the pull request doesn't show them.
+          tests=$(gh workflow run test.yml --ref "$BRANCH")
+
+          # The plan is the word of a compiler that nobody has looked at, so the change is looked at too.
+          review=
+          git show HEAD^:package.blood | sed "s/toolchain: \".*\"/toolchain: \"$VERSION\"/" > "$RUNNER_TEMP/expected"
+          if [ "$(git diff --name-only HEAD^)" != package.blood ] || ! cmp -s "$RUNNER_TEMP/expected" package.blood; then
+              review="It changes more than the version."
+          elif ! jq -e '.ok and .to == env.VERSION and (.notes + .blocked | length) == 0' "$RUNNER_TEMP/upgrade/plan.json" > /dev/null; then
+              review="\`blood rewrite\` left something to do by hand."
+          fi
+
           releases=https://github.com/anomalyco/blood/releases
           {
-              echo "[What's new]($releases/tag/v$VERSION) and [how to upgrade]($releases/download/v$VERSION/UPGRADE.md)."
+              echo "${review:-It will be merged if [the tests]($tests) pass.}"
+              echo
+              echo "[Tests]($tests), [what's new]($releases/tag/v$VERSION) and [how to upgrade]($releases/download/v$VERSION/UPGRADE.md)."
               echo
               echo "What \`blood rewrite\` said:"
               echo
@@ -111,10 +134,44 @@ jobs:
           } > "$RUNNER_TEMP/body.md"
           url=$(gh pr create --base "$GITHUB_REF_NAME" --head "$BRANCH" --title "$title" --body-file "$RUNNER_TEMP/body.md")
           echo "::notice::$url"
-
-          # The tests of a pull request that a workflow opens wait for someone to approve them. These don't.
-          gh workflow run test.yml --ref "$BRANCH"
+          {
+              echo "commit=$(git rev-parse HEAD)"
+              echo "pr=$url"
+              echo "review=$review"
+              echo "tests=${tests##*/}"
+          } >> "$GITHUB_OUTPUT"
 
           gh pr list --author app/github-actions --json number,headRefName \
               --jq '.[] | select((.headRefName | startswith("blood-")) and .headRefName != env.BRANCH) | .number' |
               while read -r pr; do gh pr close "$pr" --comment "Superseded by $url"; done
+
+  # What a workflow merges doesn't start the tests of the branch, so it has to be exactly what they tested.
+  merge:
+    needs: propose
+    if: "!needs.propose.outputs.review"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      COMMIT: ${{ needs.propose.outputs.commit }}
+      PR: ${{ needs.propose.outputs.pr }}
+      TESTS: ${{ needs.propose.outputs.tests }}
+    steps:
+      - name: Merge the pull request if the tests pass
+        shell: bash
+        run: |
+          leave() {
+              gh pr comment "$PR" --body "Not merged: $1"
+              echo "::error::Not merged: $1"
+              exit 1
+          }
+          until [ "$(gh run view "$TESTS" --json status --jq .status)" = completed ]; do sleep 30; done
+          [ "$(gh run view "$TESTS" --json conclusion --jq .conclusion)" = success ] || leave "the tests didn't pass."
+          [ "$(gh api "repos/$GH_REPO/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA" ] ||
+              leave "\`$GITHUB_REF_NAME\` has changed since the tests started."
+          gh pr merge "$PR" --repo "$GH_REPO" --rebase --match-head-commit "$COMMIT" --delete-branch
