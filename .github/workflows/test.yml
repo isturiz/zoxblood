@@ -3,6 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -25,11 +26,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
-      - name: Install Blood
-        run: |
-          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
-          sh "$RUNNER_TEMP/install.sh" --version 0.0.25
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - uses: anomalyco/blood/.github/actions/setup-blood@635fdfc3b31d20361847ba01d5da6d3fd8193937 # v0.0.27
       - name: Install zoxide and shells
         run: |
           brew install --quiet fish elvish nushell
@@ -51,8 +48,9 @@ jobs:
       - uses: actions/checkout@v5
       - name: Install Blood
         run: |
-          Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1 -OutFile $env:RUNNER_TEMP/install.ps1
-          & $env:RUNNER_TEMP/install.ps1 -Version 0.0.25
+          $version = (Select-String 'toolchain: "(.+)"' package.blood).Matches[0].Groups[1].Value
+          Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.ps1 -OutFile $env:RUNNER_TEMP/install.ps1
+          & $env:RUNNER_TEMP/install.ps1 -Version $version
           "$env:LOCALAPPDATA/Programs/Blood/bin" >> $env:GITHUB_PATH
       - name: Install zoxide
         run: |

@@ -3,7 +3,9 @@ FROM debian:stable-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl clang lld git python3 python3-venv libc6-dev libicu-dev musl-dev \
     busybox dash elvish fish ksh tcsh zsh && rm -rf /var/lib/apt/lists/*
-ARG BLOOD=0.0.25 ZOXIDE=0.11.0 NU=0.118.0 PWSH=7.7.1 XONSH=0.25.0
+# The version of Blood comes from package.blood, by way of linux.sh.
+ARG BLOOD
+ARG ZOXIDE=0.11.0 NU=0.118.0 PWSH=7.7.1 XONSH=0.25.0
 RUN set -e; case "$(uname -m)" in aarch64) blood=linux-arm64 rust=aarch64 ps=arm64;; *) blood=linux-x86_64 rust=x86_64 ps=x64;; esac; \
     cd /tmp; base="https://github.com/anomalyco/blood/releases/download/v$BLOOD"; \
     curl -fsSLO "$base/blood-$BLOOD-$blood.tar.gz"; curl -fsSLO "$base/SHA256SUMS.txt"; \

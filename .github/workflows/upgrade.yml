@@ -1,0 +1,120 @@
+# Looks for a new version of Blood every day and opens a pull request that moves the code to it.
+# To skip a version, close its pull request.
+name: upgrade
+on:
+  schedule:
+    - cron: "23 6 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency: upgrade
+
+jobs:
+  # Runs a compiler that nobody has looked at yet, so it may only read.
+  migrate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      version: ${{ steps.look.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Look for a new version
+        id: look
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          old=$(sed -n 's/.*toolchain: "\(.*\)".*/\1/p' package.blood)
+          # What `blood update` reads.
+          new=$(curl -fsSL https://anoma.ly/release/blood/cli/stable.json | jq -er .release.version)
+          [[ $new =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a version: $new"; exit 1; }
+          if [ "$(printf '%s\n' "$old" "$new" | sort -V | tail -n 1)" = "$old" ]; then
+              echo "::notice::Blood $old is the latest"
+              exit
+          fi
+          # Only the workflow's own, as anyone may name a branch like that in a fork.
+          pr=$(gh pr list --state all --author app/github-actions --head "blood-$new" --json url --jq '.[].url')
+          if [ -n "$pr" ]; then
+              echo "::notice::Blood $new already has a pull request: $pr"
+              exit
+          fi
+          echo "version=$new" >> "$GITHUB_OUTPUT"
+      - if: steps.look.outputs.version
+        uses: anomalyco/blood/.github/actions/setup-blood@635fdfc3b31d20361847ba01d5da6d3fd8193937 # v0.0.27
+        with:
+          version: ${{ steps.look.outputs.version }}
+          cache: false
+      - name: Migrate the code
+        if: steps.look.outputs.version
+        shell: bash
+        env:
+          VERSION: ${{ steps.look.outputs.version }}
+        run: |
+          out="$RUNNER_TEMP/upgrade"
+          mkdir "$out"
+          # What it can't migrate is left to whoever reviews the pull request.
+          blood rewrite --to "$VERSION" --apply 2>&1 | tee "$out/report" || echo "::warning::blood rewrite failed"
+          # It leaves the version as it was when it can't finish.
+          blood toolchain use "$VERSION"
+          git add --all
+          git diff --cached --binary > "$out/patch"
+      - if: steps.look.outputs.version
+        uses: actions/upload-artifact@v7
+        with:
+          name: upgrade
+          path: ${{ runner.temp }}/upgrade
+          if-no-files-found: error
+
+  propose:
+    needs: migrate
+    if: needs.migrate.outputs.version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.migrate.outputs.version }}
+      BRANCH: blood-${{ needs.migrate.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: upgrade
+          path: ${{ runner.temp }}/upgrade
+      - name: Open the pull request
+        shell: bash
+        run: |
+          title="build: upgrade Blood to $VERSION"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch --create "$BRANCH"
+          git apply --index "$RUNNER_TEMP/upgrade/patch"
+          git commit --message "$title"
+          # A branch without a pull request is what an earlier run left when it failed.
+          git push --force origin "$BRANCH"
+
+          releases=https://github.com/anomalyco/blood/releases
+          {
+              echo "[What's new]($releases/tag/v$VERSION) and [how to upgrade]($releases/download/v$VERSION/UPGRADE.md)."
+              echo
+              echo "What \`blood rewrite\` said:"
+              echo
+              # Indented, so that nothing in it is markup. A description has a limit of 65,536 characters.
+              head -c 50000 "$RUNNER_TEMP/upgrade/report" | sed 's/^/    /'
+          } > "$RUNNER_TEMP/body.md"
+          url=$(gh pr create --base "$GITHUB_REF_NAME" --head "$BRANCH" --title "$title" --body-file "$RUNNER_TEMP/body.md")
+          echo "::notice::$url"
+
+          # The tests of a pull request that a workflow opens wait for someone to approve them. These don't.
+          gh workflow run test.yml --ref "$BRANCH"
+
+          gh pr list --author app/github-actions --json number,headRefName \
+              --jq '.[] | select((.headRefName | startswith("blood-")) and .headRefName != env.BRANCH) | .number' |
+              while read -r pr; do gh pr close "$pr" --comment "Superseded by $url"; done

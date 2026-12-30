@@ -44,8 +44,8 @@ curl -fsSL https://github.com/isturiz/zoxblood/releases/latest/download/zoxblood
 | Linux, x86-64 | `zoxblood-x86_64-unknown-linux-musl.tar.gz` |
 | Windows, x86-64 | `zoxblood-x86_64-pc-windows-msvc.zip` |
 
-Or build it with [Blood](https://github.com/anomalyco/blood) 0.0.25. On Windows
-that's `-o build/zoxblood.exe`:
+Or build it with [Blood](https://github.com/anomalyco/blood), in the version that
+[`package.blood`](package.blood) asks for. On Windows that's `-o build/zoxblood.exe`:
 
 ```sh
 blood build --release --lto full --opt s zoxblood.main -o build/zoxblood
