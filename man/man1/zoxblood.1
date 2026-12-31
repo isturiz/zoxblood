@@ -141,8 +141,16 @@ any case. The last keyword has to be in the last component of the path. Of the
 directories that match and exist, the one with the highest frecency wins.
 .SH DIFFERENCES FROM ZOXIDE
 A directory whose name is the last keyword goes before those that only contain
-it. If none matches, zoxblood looks below the current directory, one level for
-each keyword, and then for the closest name to what was typed, which it says.
+it. If none matches, zoxblood looks in other places, in this order:
+.sp
+Below the current directory, one level for each keyword.
+.sp
+One level below the directories in the database, up to the 500 with the highest
+frecency. A directory whose name is the last keyword wins. One that only
+contains it must be the only one. Hidden directories don't count, nor what
+\fB_ZO_EXCLUDE_DIRS\fR leaves out. zoxblood says what it found.
+.sp
+In the database, for the closest name to what was typed, which it says too.
 .sp
 Commands that save wait for each other, so that no visit is lost. A query only
 saves when there are old entries to forget.

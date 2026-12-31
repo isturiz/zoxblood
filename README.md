@@ -86,11 +86,15 @@ directories, or forgets them, in a screen made with fzf.
   finds `workspace`. It says so when it guesses.
 - **Directories below the current one count**, also if you've never been there.
   `src lib` leads to `./src/lib`.
+- **So do those next to where you've been.** If you use `~/work`, `z newrepo` finds
+  `~/work/newrepo` before your first visit, from anywhere. It looks one level below
+  the directories in the database, and a part of a name only counts if a single
+  directory has it. It says so too.
 - **Visits aren't lost** when two zoxbloods save at the same time: they wait for
   each other.
 - A query only writes to the database when there are old entries to forget.
 
-`_ZB_STRICT=1` turns the first three off.
+`_ZB_STRICT=1` turns the first four off.
 
 ## Speed
 

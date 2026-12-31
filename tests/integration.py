@@ -251,6 +251,30 @@ def choosing(box, ours):
     check("no fzf", "could not find fzf" in box.run(ours, "query", "-i", data="pick")[2])
 
 
+def never_visited(box, ours):
+    """Directories below those in the database, for someone who's somewhere else."""
+    top = os.path.join(box.root, "n")
+    path = lambda *names: os.path.join(top, *names)
+    for names in (("most", "docs"), ("most", "web-mcp"), ("less", "docs"), ("less", "mail-mcp"), ("less", "chaos-lab", "deeper"), ("less", ".hidden-one")): os.makedirs(path(*names))
+    box.run(ours, "add", "--score", "9", path("most"), data="near")
+    box.run(ours, "add", path("less"), data="near")
+    before = box.database("near")
+
+    def query(*args, **env): return box.run(ours, "query", *args, data="near", **env)
+
+    for words, want in ((["docs"], path("most", "docs")), (["chaos"], path("less", "chaos-lab")), (["less", "MCP"], path("less", "mail-mcp"))):
+        code, out, err = query(*words)
+        check(f"{words} was never visited", (code, out) == (0, want + "\n") and want in err, f"  {code} {out} {err}")
+    for words in (["mcp"], ["deeper"], ["hidden-one"]):
+        code, out, err = query(*words)
+        check(f"{words} isn't an answer", code == 1 and not out and "no match found" in err, f"  {code} {out} {err}")
+    check("never visited, in a directory", query("--base-dir", path("less"), "docs")[1] == path("less", "docs") + "\n")
+    check("never visited, and left out", query("docs", _ZO_EXCLUDE_DIRS=path("most"))[1] == path("less", "docs") + "\n")
+    check("never visited, as zoxide", query("docs", _ZB_STRICT="1")[0] == 1)
+    check("never visited isn't in the list", query("--list", "docs")[:2] == (0, ""))
+    check("a search for what was never visited saves nothing", box.database("near") == before)
+
+
 def in_shell(box, name, program):
     """A session in a shell: visits, z with one and more keywords, z - and zi."""
     f, tmp = os.path.join(box.root, "f"), f"{box.root}/script"
@@ -397,6 +421,7 @@ def in_fish(box, ours, fish):
     ends("z takes a whole name", "cd /; z brsync", "f/brsync")
     ends("z understands a slip", "cd /; z brysnc", "f/brsync")
     ends("z finds spaces", "cd /; z wi spa", "f/with space")
+    ends("z finds what was never visited", "cd /; z unsee", "f/carmine/unseen")
     ends("z looks below", "cd carmine; z sr", "f/carmine/src")
     ends("z - goes back", "cd carmine; cd ..; z -", "f/carmine")
     ends("z takes a path", "z carmine/src", "f/carmine/src")
@@ -429,6 +454,7 @@ def main():
         else: print("skipped: no zoxide to compare with")
         at_once(box, ours)
         an_older_zoxide(box, ours, o.zoxide)
+        never_visited(box, ours)
         if WINDOWS:
             for d in ("f/brsync", "f/with space"): os.makedirs(f"{box.root}/{d}")
             shutil.copy(ours, box.root + "/bin/zoxblood.exe")
@@ -437,7 +463,7 @@ def main():
         file_details(box, ours)
         choosing(box, ours)
         os.symlink(ours, box.root + "/bin/zoxblood")
-        for d in ("f/brsync", "f/brsync-old", "f/carmine/src", "f/with space"): os.makedirs(f"{box.root}/{d}")
+        for d in ("f/brsync", "f/brsync-old", "f/carmine/src", "f/carmine/unseen", "f/with space"): os.makedirs(f"{box.root}/{d}")
         in_shells(box)
         at_terminal(box)
         if fish:

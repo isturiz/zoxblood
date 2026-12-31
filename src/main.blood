@@ -118,6 +118,10 @@ priv fn second_best(dirs: [Dir], s: Search, globs: [Glob]) -> Entry needs { Mach
     if !s.strict {
         let from = s.base_dir ?? here()?
         if below(from, s.keywords) is .Some(path) { return Entry { path: path.clone(), rank: 0.0, last_accessed: s.now } }
+        if near(dirs, s, globs) is .Some(path) {
+            std.sys.Stdio.eprintln("zoxblood: no match found, but there's $path")
+            return Entry { path: path.clone(), rank: 0.0, last_accessed: s.now }
+        }
         let close = guess(dirs, s, globs, 1)
         if !close.dirs.is_empty() {
             std.sys.Stdio.eprintln("zoxblood: no match found, guessing ${close.dirs[0].path}")

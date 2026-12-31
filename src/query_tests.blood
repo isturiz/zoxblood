@@ -66,6 +66,39 @@ test "keywords lead below a directory" {
     }
 }
 
+test "keywords find what was never visited next to what was" {
+    // These paths are POSIX's; tests/integration.py covers Windows.
+    if std.os.target() is .Windows { return }
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        for path in ["/a/docs", "/a/mail-mcp", "/a/.dot-only", "/b/docs", "/b/web-mcp", "/b/chaos-lab/deeper", "/c/docs-old"] { std.sys.Fs.make_dir_all(path)? }
+        std.sys.Fs.write("/a/file-only", [])?
+        let dirs = [dir("/a", 1.0, 0), dir("/b", 5.0, 0), dir("/gone", 9.0, 0), dir("/c", 3.0, 0)]
+        // Of a whole name that's there twice, the one below the directory used more.
+        assert near(dirs, search(["DOCS"]), []) == .Some("/b/docs")
+        // A part of a name must leave no doubt.
+        assert near(dirs, search(["chaos"]), []) == .Some("/b/chaos-lab")
+        assert near(dirs, search(["mcp"]), []) is .None
+        assert near(dirs, search(["a", "mcp"]), []) == .Some("/a/mail-mcp")
+        // Neither files, nor what's hidden, nor a level further down.
+        for word in ["file", "dot", ".dot-only", "deeper"] { assert near(dirs, search([word.clone()]), []) is .None }
+        assert near(dirs, search([]), []) is .None
+    }
+}
+
+test "what was never visited can be narrowed too" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        for path in ["/a/docs", "/a/mail-mcp", "/b/docs", "/b/web-mcp"] { std.sys.Fs.make_dir_all(path)? }
+        // A directory that's in the file twice is still one.
+        let dirs = [dir("/a", 1.0, 0), dir("/b", 5.0, 0), dir("/a", 1.0, 0)]
+        assert near(dirs, Search { base_dir: .Some("/a"), ..search(["docs"]) }, []) == .Some("/a/docs")
+        assert near(dirs, Search { exclude: .Some("/b/web-mcp"), ..search(["mcp"]) }, []) == .Some("/a/mail-mcp")
+        assert near(dirs, search(["docs"]), [Glob.parse("/b/*")?]) == .Some("/a/docs")
+        // Who leaves a directory out doesn't want what's in it.
+        assert near(dirs, search(["mcp"]), [Glob.literal("/b")]) == .Some("/a/mail-mcp")
+    }
+}
+
 test "visits add up, and both can be forgotten" {
     // These paths are POSIX's; tests/integration.py covers Windows.
     if std.os.target() is .Windows { return }

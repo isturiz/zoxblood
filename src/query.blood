@@ -122,6 +122,40 @@ pub fn below(from: str, k: Keywords) -> Option<str> needs { std.sys.Fs } {
     .Some(at)
 }
 
+/// How many directories `near` looks into. A miss should stay quick with a large database.
+priv const NEAR: u64 = 500
+
+/// A directory that may never have been visited, one level below one in the database. A whole
+/// name wins, below the directory with the highest score. A part of one must leave no doubt.
+pub fn near(dirs: [Dir], s: Search, globs: [Glob]) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    if s.keywords.is_empty() { return .None }
+    let from: Vec<Candidate> = []
+    for i in 0..dirs.len() {
+        if !is_below(dirs[i].path, s.base_dir) || is_excluded(dirs[i].path, globs) { continue }
+        from.push(Candidate { place: i, named: false, score: dirs[i].score(s.now) })
+    }
+    from.sort_by({ a, b => better(a, b) })
+    from.truncate(std.num.min(from.len(), NEAR))
+    let resolved = resolves_symlinks()
+    let only: Option<str> = .None
+    let doubt = false
+    for c in from {
+        let dir = dirs[c.place].path.to_owned()
+        // It may be gone, or not for this user to read.
+        let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => continue }
+        for e in entries {
+            if !(e.kind is .Dir | .Symlink) || e.hidden || e.name.starts_with(".") { continue }
+            let path = join(dir, e.name)
+            if !s.keywords.match(path) || is_excluded(path, globs) || !still_there(path, resolved) { continue }
+            if s.exclude is .Some(here) && here == path { continue }
+            if s.keywords.names(path) { return .Some(path) }
+            if only is .Some(other) && other != path { doubt = true }
+            only = .Some(path)
+        }
+    }
+    if doubt { .None } else { only }
+}
+
 /// Drops entries that a search found to be stale.
 pub fn forget(store: Store, stale: [view str], now: u64) needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
     if stale.is_empty() { return }
