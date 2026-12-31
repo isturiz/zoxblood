@@ -5,7 +5,7 @@ namespace zoxblood
 @cli.Command(
     name: "zoxblood",
     about: "A smarter cd command for your terminal: zoxide in Blood",
-    version: "zoxblood 0.1.0",
+    version: "zoxblood 0.1.1",
     after_help: r#"Environment variables:
   _ZO_DATA_DIR          Path for the database, shared with zoxide
   _ZO_ECHO              Print the matched directory before navigating to it when set to 1
