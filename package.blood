@@ -3,6 +3,6 @@ Package {
     version: "0.1.1"
     src: "src"
     entry: "zoxblood.main"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     caps: [.Clock, .Env, .Fs, .Process, .Stdio]
 }
